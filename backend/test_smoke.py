@@ -56,17 +56,17 @@ print(f'TOTAL={sum(vals):.2f}')
     assert "TOTAL=1558.50" in py_res["stdout"]
     assert any(p.endswith("smoke_chart.png") for p in py_res["generated_files"])
 
-    # Verify formal PDF creation on Sprite
+    # Verify formal PDF creation handles escaped \n\n and inline ## headings cleanly
     out_pdf = linux_tools.generate_formal_pdf(
         filename="Smoke_Opt_Out_Notice.pdf",
         title="NOTICE OF NON-RENEWAL — UNIT 4B",
         subtitle="Date: December 28, 2026 | To: Maple Grove Properties LLC",
         body_paragraphs=[
-            "## Formal Notice",
-            "Pursuant to Section 14.2 of the Residential Lease Agreement, please accept this written notice of non-renewal prior to the December 31, 2026 deadline.",
+            "## Formal Notice\\n\\nPursuant to Section 14.2 of the Residential Lease Agreement, please accept this written notice of non-renewal prior to the December 31, 2026 deadline.\\n\\n## Move-Out\\n\\nKeys will be returned by February 28, 2027.",
         ],
     )
-    assert out_pdf.exists() and "Section 14.2" in linux_tools.extract_text_from_file(out_pdf)
+    pdf_txt = linux_tools.extract_text_from_file(out_pdf)
+    assert out_pdf.exists() and "Section 14.2" in pdf_txt and "\\n" not in pdf_txt and "##" not in pdf_txt
 
     # Verify DB round-trip
     ev = db.log_gateway_event("box", "GET", "/2.0/collaborations", 403, 18, blocked=True, detail="endpoint not allowed")

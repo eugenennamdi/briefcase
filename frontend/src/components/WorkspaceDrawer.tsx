@@ -111,11 +111,11 @@ export function WorkspaceDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-[var(--bg-backdrop)] p-2.5 sm:p-3"
+      className="fixed inset-0 z-40 flex justify-end bg-[var(--bg-backdrop)] p-2.5 backdrop-blur-xs sm:p-3"
       onClick={onClose}
     >
       <aside
-        className="enter-drawer frosted-surface flex h-full w-full max-w-[430px] flex-col overflow-hidden rounded-[22px]"
+        className="enter-drawer flex h-full w-full max-w-[430px] flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)]"
         style={{ boxShadow: "var(--shadow-drawer)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -546,7 +546,10 @@ export function WorkspaceDrawer({
                   <div className="enter-up mt-2.5 rounded-xl border border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] p-3 text-xs text-[var(--status-ok-text)]">
                     <p className="font-semibold">Live check passed</p>
                     <p className="mt-1 text-[11.5px] opacity-90">
-                      0 secrets in env · `evil.example`{" "}
+                      0 secrets in env ·{" "}
+                      <code className="font-mono-num rounded bg-black/5 px-1 dark:bg-white/10">
+                        evil.example
+                      </code>{" "}
                       {probeResult.egress_probe.blocked ? "blocked at host" : "reachable"} · Box
                       sharing returned HTTP {probeResult.box_policy_probe.status_code}.
                     </p>

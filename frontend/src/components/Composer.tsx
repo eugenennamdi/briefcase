@@ -13,6 +13,7 @@ import {
   Sparkle,
   SpeakerHigh,
   Stop,
+  X,
 } from "@phosphor-icons/react";
 import type { VaultDocument } from "../types";
 
@@ -24,6 +25,7 @@ interface ComposerProps {
   recording: boolean;
   recordingSec: number;
   onToggleRecording: () => void;
+  onCancelRecording: () => void;
   speakReplies: boolean;
   onToggleSpeak: () => void;
   hasDeepgram: boolean;
@@ -44,6 +46,7 @@ export function Composer({
   recording,
   recordingSec,
   onToggleRecording,
+  onCancelRecording,
   speakReplies,
   onToggleSpeak,
   hasDeepgram,
@@ -304,9 +307,20 @@ export function Composer({
           {/* Right voice + send controls */}
           <div className="flex items-center gap-2">
             {recording && (
-              <span className="font-mono-num text-xs font-medium text-[var(--status-danger-text)]">
-                0:{recordingSec.toString().padStart(2, "0")}
-              </span>
+              <>
+                <span className="font-mono-num text-xs font-medium text-[var(--status-danger-text)]">
+                  0:{recordingSec.toString().padStart(2, "0")}
+                </span>
+                <button
+                  type="button"
+                  onClick={onCancelRecording}
+                  aria-label="Cancel voice recording"
+                  title="Discard recording"
+                  className="pressable hover-surface flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X size={13} weight="bold" />
+                </button>
+              </>
             )}
 
             <div className="relative">

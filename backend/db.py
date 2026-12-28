@@ -321,14 +321,36 @@ def save_artifact(
 ) -> dict[str, Any]:
     now = time.time()
     with get_conn() as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO artifacts (name, kind, local_path, box_file_id, description, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (name, kind, local_path, box_file_id, description, now),
-        )
-        aid = cur.lastrowid
+        existing = conn.execute(
+            "SELECT id, box_file_id FROM artifacts WHERE lower(name) = lower(?) ORDER BY id DESC LIMIT 1",
+            (name,),
+        ).fetchone()
+        if existing:
+            aid = existing["id"]
+            final_box_id = box_file_id or existing["box_file_id"] or ""
+            conn.execute(
+                """
+                UPDATE artifacts
+                SET name = ?, kind = ?, local_path = ?, box_file_id = ?, description = ?, created_at = ?
+                WHERE id = ?
+                """,
+                (name, kind, local_path, final_box_id, description, now, aid),
+            )
+            # Remove any older duplicate rows with same case-insensitive name
+            conn.execute(
+                "DELETE FROM artifacts WHERE lower(name) = lower(?) AND id != ?",
+                (name, aid),
+            )
+            box_file_id = final_box_id
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO artifacts (name, kind, local_path, box_file_id, description, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (name, kind, local_path, box_file_id, description, now),
+            )
+            aid = cur.lastrowid
     return {
         "id": aid,
         "name": name,
@@ -437,6 +459,11 @@ def list_chat_messages(limit: int = 50) -> list[dict[str, Any]]:
         d["sources"] = json.loads(d.pop("sources_json", "[]") or "[]")
         out.append(d)
     return out
+
+
+def delete_chat_message(msg_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM chat_messages WHERE id = ?", (msg_id,))
 
 
 def clear_chat_messages() -> None:

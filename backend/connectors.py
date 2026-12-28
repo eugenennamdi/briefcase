@@ -303,7 +303,12 @@ class SpritesGateway:
             if err.status_code == 409:
                 entries = await self.box_list_folder(folder_id)
                 existing = next(
-                    (e for e in entries if e.get("type") == "file" and e.get("name") == filename),
+                    (
+                        e
+                        for e in entries
+                        if e.get("type") == "file"
+                        and str(e.get("name", "")).lower() == filename.lower()
+                    ),
                     None,
                 )
                 if existing:

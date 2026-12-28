@@ -315,29 +315,55 @@ def generate_formal_pdf(
         )
     ax.plot([0.09, 0.91], [0.858, 0.858], color="#E5E7EB", linewidth=0.9)
 
+    # Normalize literal escaped newlines and split multi-line blocks cleanly
+    normalized_blocks: list[tuple[str, str]] = []
+    for raw_para in body_paragraphs:
+        cleaned = str(raw_para).replace("\\r\\n", "\n").replace("\\n", "\n")
+        for line in cleaned.splitlines():
+            s = line.strip()
+            if not s:
+                normalized_blocks.append(("spacer", ""))
+                continue
+            if re.match(r"^#{1,4}\s+", s):
+                heading = re.sub(r"^#{1,4}\s+", "", s)
+                heading = heading.replace("**", "").replace("*", "").strip()
+                normalized_blocks.append(("heading", heading))
+            else:
+                body = s.replace("**", "").replace("`", "")
+                normalized_blocks.append(("body", body))
+        normalized_blocks.append(("spacer", ""))
+
     y = 0.822
-    for para in body_paragraphs:
-        if not para.strip():
-            y -= 0.018
+    prev_spacer = True
+    for kind, text in normalized_blocks:
+        if y < 0.095:
+            break
+        if kind == "spacer":
+            if not prev_spacer:
+                y -= 0.014
+                prev_spacer = True
             continue
-        is_heading = para.startswith("## ")
-        text = para[3:].strip() if is_heading else para.strip()
-        wrapped = textwrap.wrap(text, width=78 if not is_heading else 62)
+        prev_spacer = False
+        is_heading = kind == "heading"
+        if is_heading:
+            y -= 0.006
+        wrapped = textwrap.wrap(text, width=82 if not is_heading else 64)
         for line in wrapped:
-            if y < 0.09:
+            if y < 0.095:
                 break
             ax.text(
                 0.09,
                 y,
                 line,
-                fontsize=11.2 if is_heading else 10.2,
+                fontsize=11.4 if is_heading else 10.2,
                 fontweight="bold" if is_heading else "normal",
                 color="#0A0A0A" if is_heading else "#1F2937",
                 family="sans-serif",
                 parse_math=False,
             )
-            y -= 0.024 if is_heading else 0.021
-        y -= 0.014
+            y -= 0.023 if is_heading else 0.0205
+        if is_heading:
+            y -= 0.004
 
     ax.plot([0.09, 0.91], [0.068, 0.068], color="#E5E7EB", linewidth=0.7)
     ax.text(

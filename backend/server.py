@@ -276,7 +276,8 @@ async def post_voice(audio: UploadFile = File(...)) -> dict[str, Any]:
         tr = await gateway.deepgram_transcribe(raw, content_type=content_type)
         transcript = tr.get("transcript", "").strip()
         if not transcript:
-            return {"transcript": "", "message": None, "note": "No speech detected."}
+            return {"transcript": "", "message": None, "note": "No speech detected — try speaking a little closer to your mic."}
+        hub.publish({"type": "voice_transcribed", "data": {"transcript": transcript}, "ts": time.time()})
         msg = await agent.chat_turn(transcript, speak_response=True)
         return {"transcript": transcript, "confidence": tr.get("confidence", 0.0), "message": msg}
     except GatewayError as err:

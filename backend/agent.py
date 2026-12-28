@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import time
@@ -677,7 +678,7 @@ class BriefcaseAgent:
     async def chat_turn(self, user_text: str, speak_response: bool = False) -> dict[str, Any]:
         """Run a multi-step tool-calling turn and optionally synthesize spoken Deepgram reply."""
         await self.gw.discover()
-        db.append_chat_message(role="user", content=user_text)
+        user_msg = db.append_chat_message(role="user", content=user_text)
 
         history = db.list_chat_messages(limit=16)
         llm_messages: list[dict[str, Any]] = [
@@ -691,42 +692,50 @@ class BriefcaseAgent:
         sources_used: list[dict[str, Any]] = []
         final_text = ""
 
-        for _ in range(6):
-            reply = await self.gw.llm_chat(llm_messages, system=SYSTEM_PROMPT, tools=AGENT_TOOLS)
-            tool_calls = reply.get("tool_calls") or []
-            if not tool_calls:
-                final_text = reply.get("content") or "Done."
-                break
+        today_str = datetime.date.today().strftime("%B %d, %Y")
+        system_prompt = f"{SYSTEM_PROMPT}\n- Today's date is {today_str}. Always use this exact date on letters, notices, and briefings."
 
-            llm_messages.append(
-                {
-                    "role": "assistant",
-                    "content": reply.get("content") or "",
-                    "tool_calls": tool_calls,
-                    **({"gemini_parts": reply["gemini_parts"]} if reply.get("gemini_parts") else {}),
-                }
-            )
-            for tc in tool_calls:
-                fn_name = tc["function"]["name"]
-                raw_args = tc["function"].get("arguments", "{}")
-                try:
-                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                except json.JSONDecodeError:
-                    parsed_args = {}
-                result_str = await self._execute_tool(
-                    fn_name, parsed_args, created_artifacts, sources_used
-                )
-                tools_used.append({"name": fn_name, "args": parsed_args, "result_preview": result_str[:300]})
+        try:
+            for _ in range(6):
+                reply = await self.gw.llm_chat(llm_messages, system=system_prompt, tools=AGENT_TOOLS)
+                tool_calls = reply.get("tool_calls") or []
+                if not tool_calls:
+                    final_text = reply.get("content") or "Done."
+                    break
+
                 llm_messages.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "name": fn_name,
-                        "content": result_str,
+                        "role": "assistant",
+                        "content": reply.get("content") or "",
+                        "tool_calls": tool_calls,
+                        **({"gemini_parts": reply["gemini_parts"]} if reply.get("gemini_parts") else {}),
                     }
                 )
-        else:
-            final_text = "Completed tool runs; see artifacts and activity feed."
+                for tc in tool_calls:
+                    fn_name = tc["function"]["name"]
+                    raw_args = tc["function"].get("arguments", "{}")
+                    try:
+                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    except json.JSONDecodeError:
+                        parsed_args = {}
+                    result_str = await self._execute_tool(
+                        fn_name, parsed_args, created_artifacts, sources_used
+                    )
+                    tools_used.append({"name": fn_name, "args": parsed_args, "result_preview": result_str[:300]})
+                    llm_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "name": fn_name,
+                            "content": result_str,
+                        }
+                    )
+            else:
+                final_text = "Completed tool runs; see artifacts and activity feed."
+        except Exception:
+            # Roll back orphaned user bubble so retrying never creates duplicate user messages
+            db.delete_chat_message(int(user_msg["id"]))
+            raise
 
         audio_filename = ""
         if speak_response and final_text and self.gw.get_connector("deepgram"):

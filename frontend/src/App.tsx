@@ -92,6 +92,8 @@ export default function App() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [liveStage, setLiveStage] = useState<string>("");
   const [liveSteps, setLiveSteps] = useState<TaskProgressStep[]>([]);
+  const [pendingUserText, setPendingUserText] = useState<string | null>(null);
+  const [autoPlayMessageId, setAutoPlayMessageId] = useState<number | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -107,6 +109,7 @@ export default function App() {
   const [recordingSec, setRecordingSec] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const discardRecordingRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const globalUploadRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
@@ -176,6 +179,9 @@ export default function App() {
         const parsed = JSON.parse(evt.data);
         if (parsed.type === "gateway_event" && parsed.data) {
           setGatewayEvents((prev) => [parsed.data as GatewayEvent, ...prev.slice(0, 79)]);
+        } else if (parsed.type === "voice_transcribed" && parsed.data?.transcript) {
+          setPendingUserText(String(parsed.data.transcript));
+          setLiveStage("Thinking through your files…");
         } else if (parsed.type === "agent_step" && parsed.data?.message) {
           setLiveStage(String(parsed.data.message));
         } else if (parsed.type === "task_progress" && parsed.data?.id) {
@@ -202,7 +208,7 @@ export default function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, liveStage, liveSteps.length]);
+  }, [messages.length, pendingUserText, liveStage, liveSteps.length]);
 
   useEffect(() => {
     if (!recording) {
@@ -218,7 +224,7 @@ export default function App() {
     setDrawerOpen(true);
   };
 
-  const runAction = async (key: string, stageLabel: string, fn: () => Promise<void>) => {
+  const runAction = async (key: string, stageLabel: string, fn: () => Promise<void>): Promise<boolean> => {
     setErrorNotice(null);
     setBusyAction(key);
     setLiveStage(stageLabel);
@@ -226,6 +232,7 @@ export default function App() {
     try {
       await fn();
       await refreshAll();
+      return true;
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       if (raw.includes("503") || raw.includes("UNAVAILABLE") || raw.includes("high demand")) {
@@ -233,10 +240,12 @@ export default function App() {
       } else {
         setErrorNotice(raw.slice(0, 180));
       }
+      return false;
     } finally {
       setBusyAction(null);
       setLiveStage("");
       setLiveSteps([]);
+      setPendingUserText(null);
     }
   };
 
@@ -251,17 +260,28 @@ export default function App() {
     const text = (overrideText ?? input).trim();
     if (!text || busyAction) return;
     setInput("");
-    await runAction("chat", "Thinking through your files…", async () => {
+    setPendingUserText(text);
+    const ok = await runAction("chat", "Thinking through your files…", async () => {
       const res = await api.sendChat(text, speakReplies);
       if (res.message.audio_filename) {
-        const audio = new Audio(`/api/artifacts/${encodeURIComponent(res.message.audio_filename)}`);
-        audio.play().catch(() => {});
+        setAutoPlayMessageId(res.message.id);
       }
     });
+    if (!ok) {
+      setInput(text);
+    }
+  };
+
+  const cancelRecording = () => {
+    if (!recording) return;
+    discardRecordingRef.current = true;
+    mediaRecorderRef.current?.stop();
+    setRecording(false);
   };
 
   const toggleRecording = async () => {
     if (recording) {
+      discardRecordingRef.current = false;
       mediaRecorderRef.current?.stop();
       setRecording(false);
       return;
@@ -271,19 +291,25 @@ export default function App() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mr = new MediaRecorder(stream);
       chunksRef.current = [];
+      discardRecordingRef.current = false;
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       mr.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (discardRecordingRef.current) {
+          chunksRef.current = [];
+          return;
+        }
         const blob = new Blob(chunksRef.current, { type: mr.mimeType || "audio/webm" });
         void runAction("voice", "Transcribing your voice…", async () => {
           const res = await api.sendVoice(blob);
+          if (!res.message && res.note) {
+            setErrorNotice(res.note);
+            return;
+          }
           if (res.message?.audio_filename) {
-            const audio = new Audio(
-              `/api/artifacts/${encodeURIComponent(res.message.audio_filename)}`
-            );
-            audio.play().catch(() => {});
+            setAutoPlayMessageId(res.message.id);
           }
         });
       };
@@ -305,7 +331,12 @@ export default function App() {
   const verifiedCount = documents.filter((d) => d.trust_status === "verified").length;
   const latestBriefing = briefings[0] ?? null;
   const topAttention = insights?.attention_items?.[0] ?? null;
-  const hasConversation = messages.length > 0 || busyAction !== null;
+  const hasConversation =
+    messages.length > 0 ||
+    pendingUserText !== null ||
+    busyAction === "chat" ||
+    busyAction === "voice" ||
+    busyAction === "poison";
 
   return (
     <div
@@ -502,6 +533,7 @@ export default function App() {
                 recording={recording}
                 recordingSec={recordingSec}
                 onToggleRecording={() => void toggleRecording()}
+                onCancelRecording={cancelRecording}
                 speakReplies={speakReplies}
                 onToggleSpeak={() => setSpeakReplies((v) => !v)}
                 hasDeepgram={!!conns?.has_deepgram}
@@ -880,6 +912,8 @@ export default function App() {
                             src={`/api/artifacts/${encodeURIComponent(m.audio_filename)}`}
                             label="Voice reply"
                             compact
+                            autoPlay={m.id === autoPlayMessageId}
+                            onAutoPlayed={() => setAutoPlayMessageId(null)}
                           />
                         </div>
                       )}
@@ -887,6 +921,16 @@ export default function App() {
                   </div>
                 );
               })}
+
+              {/* Optimistic user bubble (appears instantly while Briefcase works!) */}
+              {pendingUserText &&
+                messages[messages.length - 1]?.content !== pendingUserText && (
+                  <div className="enter-up flex justify-end">
+                    <div className="max-w-[82%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[15px] leading-relaxed text-[var(--text-primary)]">
+                      {pendingUserText}
+                    </div>
+                  </div>
+                )}
 
               {/* Live Multi-Step Progress Checklist + 4x4 Pixel Loader */}
               {busyAction && (
@@ -918,6 +962,7 @@ export default function App() {
                 recording={recording}
                 recordingSec={recordingSec}
                 onToggleRecording={() => void toggleRecording()}
+                onCancelRecording={cancelRecording}
                 speakReplies={speakReplies}
                 onToggleSpeak={() => setSpeakReplies((v) => !v)}
                 hasDeepgram={!!conns?.has_deepgram}

@@ -1,11 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Pause, Play } from "@phosphor-icons/react";
 
 interface AudioBarProps {
   src: string;
   label?: string;
   compact?: boolean;
+  autoPlay?: boolean;
+  onAutoPlayed?: () => void;
 }
+
+const AUDIO_PLAY_EVENT = "briefcase-audio-play";
 
 function fmt(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return "0:00";
@@ -14,29 +18,83 @@ function fmt(sec: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function AudioBar({ src, label, compact = false }: AudioBarProps) {
+export function AudioBar({
+  src,
+  label,
+  compact = false,
+  autoPlay = false,
+  onAutoPlayed,
+}: AudioBarProps) {
+  const instanceId = useId();
   const audioRef = useRef<HTMLAudioElement>(null);
+  const autoPlayedSrcRef = useRef<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
 
+  // Reset UI timers if the audio source changes
   useEffect(() => {
     setPlaying(false);
     setCurrent(0);
     setDuration(0);
+    autoPlayedSrcRef.current = null;
   }, [src]);
+
+  // Pause this player automatically if another AudioBar anywhere in the app starts playing
+  useEffect(() => {
+    const onOtherPlay = (e: Event) => {
+      const otherId = (e as CustomEvent<string>).detail;
+      if (otherId !== instanceId && audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+    };
+    window.addEventListener(AUDIO_PLAY_EVENT, onOtherPlay);
+    return () => window.removeEventListener(AUDIO_PLAY_EVENT, onOtherPlay);
+  }, [instanceId]);
+
+  // Unified autoPlay directly through THIS visible <audio> element (keeps button + seek bar 100% synced!)
+  useEffect(() => {
+    if (!autoPlay || !audioRef.current || autoPlayedSrcRef.current === src) return;
+    autoPlayedSrcRef.current = src;
+    const el = audioRef.current;
+    window.dispatchEvent(new CustomEvent(AUDIO_PLAY_EVENT, { detail: instanceId }));
+    el.play()
+      .then(() => {
+        setPlaying(true);
+        onAutoPlayed?.();
+      })
+      .catch(() => {
+        // Browser blocked autoplay without recent gesture; user can tap Play cleanly
+        onAutoPlayed?.();
+      });
+  }, [autoPlay, src, instanceId, onAutoPlayed]);
 
   const toggle = () => {
     const el = audioRef.current;
     if (!el) return;
-    if (playing) el.pause();
-    else el.play().catch(() => {});
+    if (!el.paused) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      window.dispatchEvent(new CustomEvent(AUDIO_PLAY_EVENT, { detail: instanceId }));
+      el.play()
+        .then(() => setPlaying(true))
+        .catch(() => setPlaying(false));
+    }
   };
 
-  const seek = (ratio: number) => {
+  const syncDuration = (el: HTMLAudioElement) => {
+    if (Number.isFinite(el.duration) && el.duration > 0) {
+      setDuration(el.duration);
+    }
+  };
+
+  const seekToRatio = (ratio: number) => {
     const el = audioRef.current;
     if (!el || !duration) return;
-    el.currentTime = Math.max(0, Math.min(duration, ratio * duration));
+    const next = Math.max(0, Math.min(duration, ratio * duration));
+    el.currentTime = next;
+    setCurrent(next);
   };
 
   const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
@@ -51,10 +109,18 @@ export function AudioBar({ src, label, compact = false }: AudioBarProps) {
         ref={audioRef}
         src={src}
         preload="metadata"
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          window.dispatchEvent(new CustomEvent(AUDIO_PLAY_EVENT, { detail: instanceId }));
+          setPlaying(true);
+        }}
         onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrent(0);
+        }}
+        onLoadedMetadata={(e) => syncDuration(e.currentTarget)}
+        onDurationChange={(e) => syncDuration(e.currentTarget)}
+        onCanPlay={(e) => syncDuration(e.currentTarget)}
         onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime || 0)}
       />
 
@@ -62,6 +128,7 @@ export function AudioBar({ src, label, compact = false }: AudioBarProps) {
         type="button"
         onClick={toggle}
         aria-label={playing ? "Pause audio" : "Play audio"}
+        aria-pressed={playing}
         className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-hover)]"
       >
         {playing ? (
@@ -77,7 +144,7 @@ export function AudioBar({ src, label, compact = false }: AudioBarProps) {
         </span>
       )}
 
-      {/* Subtle Apple Voice Memos equalizer while playing */}
+      {/* Reactive Apple Voice Memos equalizer while playing */}
       {playing && (
         <div className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
           {[0, 140, 280, 90].map((delay, i) => (
@@ -99,14 +166,26 @@ export function AudioBar({ src, label, compact = false }: AudioBarProps) {
         aria-valuenow={Math.round(current)}
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
-          seek((e.clientX - rect.left) / rect.width);
+          seekToRatio((e.clientX - rect.left) / rect.width);
         }}
-        className="relative h-1.5 min-w-[72px] flex-1 cursor-pointer overflow-hidden rounded-full bg-[var(--border-strong)]"
+        onKeyDown={(e) => {
+          if (!duration) return;
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            seekToRatio((current + 5) / duration);
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            seekToRatio((current - 5) / duration);
+          }
+        }}
+        className="group relative h-2 min-w-[72px] flex-1 cursor-pointer py-[3px]"
       >
-        <div
-          className="h-full rounded-full bg-[var(--accent-solid)]"
-          style={{ width: `${pct}%`, transition: "width 120ms linear" }}
-        />
+        <div className="h-full w-full overflow-hidden rounded-full bg-[var(--border-strong)]">
+          <div
+            className="h-full rounded-full bg-[var(--accent-solid)]"
+            style={{ width: `${pct}%`, transition: "width 120ms linear" }}
+          />
+        </div>
       </div>
 
       <span className="font-mono-num shrink-0 pr-1 text-[11px] text-[var(--text-secondary)]">
