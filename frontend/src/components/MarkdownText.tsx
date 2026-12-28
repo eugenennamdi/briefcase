@@ -1,28 +1,33 @@
 import { Fragment } from "react";
 
-/** Lightweight zero-dependency Markdown renderer for crisp agent responses. */
-function renderInline(text: string) {
-  // Split on `code` and **bold** spans
-  const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
-  return tokens.map((tok, i) => {
-    if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+function renderCode(text: string) {
+  const parts = text.split(/(`[^`]+`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
       return (
         <code
           key={i}
-          className="font-mono-tech rounded bg-[#0B0D10] px-1.5 py-0.5 text-[11px] text-emerald-300"
+          className="font-mono-num rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[12.5px] font-normal text-[var(--text-primary)]"
         >
-          {tok.slice(1, -1)}
+          {part.slice(1, -1)}
         </code>
       );
     }
+    return <Fragment key={i}>{part}</Fragment>;
+  });
+}
+
+function renderInline(text: string) {
+  const tokens = text.split(/(\*\*[^*]+\*\*)/g);
+  return tokens.map((tok, i) => {
     if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
       return (
-        <strong key={i} className="font-semibold text-[#F3F1EC]">
-          {tok.slice(2, -2)}
+        <strong key={i} className="font-semibold text-[var(--text-primary)]">
+          {renderCode(tok.slice(2, -2))}
         </strong>
       );
     }
-    return <Fragment key={i}>{tok}</Fragment>;
+    return <Fragment key={i}>{renderCode(tok)}</Fragment>;
   });
 }
 
@@ -32,9 +37,12 @@ export function MarkdownText({ content }: { content: string }) {
 
   for (const raw of lines) {
     const line = raw.trim();
-    if (!line) continue;
+    if (!line || line === ":" || line === "---") continue;
     if (/^#{1,4}\s+/.test(line)) {
-      blocks.push({ type: "heading", text: line.replace(/^#{1,4}\s+/, "").replace(/^\*\*|\*\*$/g, "") });
+      blocks.push({
+        type: "heading",
+        text: line.replace(/^#{1,4}\s+/, "").replace(/^\*\*|\*\*$/g, ""),
+      });
     } else if (/^[-*•]\s+/.test(line)) {
       blocks.push({ type: "bullet", text: line.replace(/^[-*•]\s+/, "") });
     } else {
@@ -43,27 +51,28 @@ export function MarkdownText({ content }: { content: string }) {
   }
 
   return (
-    <div className="space-y-1.5">
+    <div className="max-w-[65ch] space-y-2.5 text-[15px] leading-[1.62] text-[var(--text-primary)]">
       {blocks.map((b, idx) => {
         if (b.type === "heading") {
           return (
-            <p
-              key={idx}
-              className="pt-1 font-mono-tech text-[11px] font-semibold uppercase tracking-wider text-emerald-300"
-            >
+            <h3 key={idx} className="pt-1 text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
               {renderInline(b.text)}
-            </p>
+            </h3>
           );
         }
         if (b.type === "bullet") {
           return (
-            <div key={idx} className="flex items-start gap-2 pl-1">
-              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-emerald-400" />
-              <span>{renderInline(b.text)}</span>
+            <div key={idx} className="flex items-start gap-2.5 pl-0.5">
+              <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]" />
+              <span className="text-pretty">{renderInline(b.text)}</span>
             </div>
           );
         }
-        return <p key={idx}>{renderInline(b.text)}</p>;
+        return (
+          <p key={idx} className="text-pretty">
+            {renderInline(b.text)}
+          </p>
+        );
       })}
     </div>
   );

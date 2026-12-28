@@ -32,6 +32,7 @@ export const api = {
   getArtifacts: () => jsonReq<{ artifacts: ArtifactItem[] }>("/api/artifacts"),
   getBriefings: () => jsonReq<{ briefings: BriefingItem[] }>("/api/briefings"),
   getChat: () => jsonReq<{ messages: ChatMessage[] }>("/api/chat"),
+  clearChat: () => jsonReq<{ ok: boolean }>("/api/chat/clear", { method: "POST" }),
 
   sendChat: (message: string, speak = false) =>
     jsonReq<{ message: ChatMessage }>("/api/chat", {

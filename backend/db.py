@@ -428,3 +428,8 @@ def list_chat_messages(limit: int = 50) -> list[dict[str, Any]]:
         d["artifacts"] = json.loads(d.pop("artifacts_json", "[]") or "[]")
         out.append(d)
     return out
+
+
+def clear_chat_messages() -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM chat_messages")

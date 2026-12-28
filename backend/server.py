@@ -172,7 +172,7 @@ async def serve_artifact(filename: str) -> FileResponse:
         raise HTTPException(status_code=404, detail="Artifact not found")
     return FileResponse(
         str(target),
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        headers={"Cache-Control": "public, max-age=3600"},
     )
 
 
@@ -184,6 +184,12 @@ async def get_briefings() -> dict[str, Any]:
 @app.get("/api/chat")
 async def get_chat() -> dict[str, Any]:
     return {"messages": db.list_chat_messages()}
+
+
+@app.post("/api/chat/clear")
+async def clear_chat() -> dict[str, Any]:
+    db.clear_chat_messages()
+    return {"ok": True}
 
 
 @app.post("/api/chat")
@@ -281,8 +287,9 @@ async def drop_poisoned_demo() -> dict[str, Any]:
     res = await gateway.box_upload_file(
         folders["Inbox"], poison.name, poison.read_bytes(), content_type="application/pdf"
     )
-    sync_res = await agent.sync_box_inbox()
-    return {"uploaded": {"name": poison.name, "box_file_id": res.get("id")}, "sync": sync_res}
+    fid = str(res.get("id", ""))
+    sync_res = await agent.sync_box_inbox(force_file_id=fid or None)
+    return {"uploaded": {"name": poison.name, "box_file_id": fid}, "sync": sync_res}
 
 
 @app.post("/api/checkpoints")

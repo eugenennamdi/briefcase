@@ -1,67 +1,56 @@
-# Briefcase — Zero-Trust Personal Chief of Staff on Fly.io Sprites 2
+# Briefcase
 
-Built for **Fly.io Hack-mas 2026**.
+**Your private AI for your files — built on Fly.io Sprites 2 for Hack-mas 2026.**
 
-**Live Demo:** https://briefcase-capbf.sprites.app
+**Live App:** https://briefcase-capbf.sprites.app
 
-**Briefcase** is a voice-first personal operations agent that lives on a persistent **Fly.io Sprite** Linux microVM — with **zero API keys or OAuth tokens anywhere inside the VM**, **strict host-enforced egress lockdown**, **live ~300ms Sprite checkpoints**, and **scheduled morning audio briefings**.
+Drop receipts, contracts, PDFs, or voice notes into Box. Ask Briefcase anything by voice or text — it reads your files, runs real math and builds charts & spreadsheets, catches sketchy prompt-injection attachments, and records a 60-second audio briefing every morning.
 
 ---
 
-## Why This Only Works Cleanly on Fly.io Sprites 2
+## Why Briefcase Runs on a Fly.io Sprite
 
-1. **Zero-Secret-In-Sandbox Connectors (`http://sprite.internal/v1/gateway/...`):**
-   Every call to **Box**, **Pinecone**, **Deepgram**, your **LLM**, and even **Sprites Control** (checkpoints & egress audit) routes through Fly's host gateway. Running `env` inside the Sprite proves **0 secrets**.
-2. **Air-Gapped Host-Enforced Egress (`{"rules": [{"domain": "*", "action": "deny"}]}`):**
-   Even though Briefcase executes real Python scripts, `pdftotext`, `ffmpeg`, and `matplotlib` against untrusted personal files, arbitrary outbound internet is hard-blocked on the host outside the microVM.
-3. **Gateway Endpoint Block-Lists (`403 Forbidden — endpoint not allowed`):**
-   The Box connector explicitly blocks `/2.0/collaborations*`, `/2.0/shared_items*`, `/2.0/users*`, and `/2.0/web_links*` at the Fly gateway — so even a prompt-injected agent cannot share your vault or add attackers.
-4. **~300ms Live Checkpoints + Scheduled Automations:**
-   Before ingesting untrusted Box files, Briefcase snapshots the Sprite filesystem so you can roll back in ~300ms. A Sprite Scheduled Automation wakes the sleeping Sprite every morning to synthesize and upload a Deepgram `.mp3` briefing to Box, then sleeps back to zero.
+Underneath its calm, distraction-free interface, Briefcase runs inside its own hardware-isolated Ubuntu Linux **Sprite** with strict privacy boundaries that you can verify live in the **Safety** drawer:
+
+1. **No passwords or API keys stored on the computer:** Every call to **Box**, **Pinecone**, **Deepgram**, and **Google Gemini** routes through `http://sprite.internal/v1/gateway/...`. Running `env` inside the Sprite returns **0 secret variables**.
+2. **Internet access locked off at the host:** The Sprite runs under a strict `{"rules":[{"domain":"*","action":"deny"}]}` egress policy. Any rogue outbound attempt (like `evil.example`) fails at Fly's host firewall and appears in the live **Safety → Activity log**.
+3. **Box sharing endpoints blocked at the gateway:** The Box connector enforces `blocked_endpoints` on `/2.0/collaborations*`, `/2.0/shared_items*`, `/2.0/users*`, and `/2.0/web_links*`, returning real `HTTP 403` denials if a hijacked document ever tries to share your files.
+4. **~300ms Safety Snapshots & Scheduled Morning Briefings:** Before reading new files, Briefcase saves a native `sprite-env` checkpoint so you can undo in ~300ms. A scheduled Sprite automation wakes from sleep-to-zero every morning, records a Deepgram `.mp3` briefing normalized with `ffmpeg`, saves it to Box, and sleeps again.
 
 ```mermaid
 flowchart LR
-    User["User (Voice / Web UI)"] <-->|HTTPS per-service URL| Sprite["Fly.io Sprite (Ubuntu Linux · 0 env secrets · Air-gapped Egress)"]
-    Sprite -->|pdftotext · ffmpeg · Python| Local["Durable Disk (SQLite + Charts + Audio)"]
+    User["You (Voice / Web)"] <-->|HTTPS| Sprite["Fly.io Sprite (Ubuntu · 0 env secrets · Internet locked off)"]
+    Sprite -->|pdftotext · ffmpeg · Python| Local["Durable Disk (SQLite · Charts · Audio)"]
     Sprite -->|"http://sprite.internal/v1/gateway/..."| GW["Fly.io Sprites Connector Gateway"]
     GW -->|Box OAuth + blocked_endpoints| Box["Box (/Inbox · /Organized · /Briefings · /Quarantine)"]
-    GW -->|Pinecone BYOK| Pinecone["Pinecone (Verified Semantic Memory)"]
-    GW -->|Deepgram BYOK| Deepgram["Deepgram (Nova-3 STT + Aura TTS)"]
-    GW -->|OpenRouter Managed / Gemini / Claude| LLM["Frontier LLM"]
-    GW -->|Custom API · Scoped| Control["Sprites Control API (Checkpoints + Egress Audit)"]
+    GW -->|Pinecone BYOK| Pinecone["Pinecone (Private File Memory)"]
+    GW -->|Deepgram BYOK| Deepgram["Deepgram (Nova-3 STT · Aura TTS)"]
+    GW -->|Gemini / OpenRouter / Claude| LLM["AI Reasoning"]
 ```
 
 ---
 
-## Partner Integrations (Sprites Connectors)
+## Partner Connectors Used
 
-- **Box (Official OAuth Connector):** Pulls files from `/Briefcase/Inbox`, uploads Python-generated charts/CSVs/briefings via `POST /upload/files/content`, organizes clean files into `/Briefcase/Organized`, and isolates prompt-injection threats into `/Briefcase/Quarantine`.
-- **Pinecone (Official BYOK Connector):** Generates hosted embeddings (`/embed`) and indexes verified document chunks into `briefcase-memory` (`trust_status == "verified"`). Quarantined files never touch Pinecone.
-- **Deepgram (Official BYOK Connector):** Nova-3 STT (`/v1/listen`) for push-to-talk voice commands & dropped audio memos, plus Aura TTS (`/v1/speak`) + Sprite `ffmpeg` loudness normalization for spoken replies and daily `.mp3` briefings.
+- **Box (OAuth Connector):** Syncs `/Briefcase/Inbox`, saves Python-generated charts, CSVs, incident reports, and audio briefings via `POST /upload/files/content`, and blocks sharing endpoints via gateway policy.
+- **Pinecone (BYOK Connector):** Uses hosted embeddings (`/embed`) and vector search (`briefcase-memory`) over verified documents only — quarantined files never enter memory.
+- **Deepgram (BYOK Connector):** Nova-3 speech-to-text for voice commands & audio memos, plus Aura text-to-speech normalized with `ffmpeg` for spoken replies and daily `.mp3` morning briefings.
 
 ---
 
-## Quickstart & Deployment
+## Deploy Your Own
 
-1. **Authenticate with Fly.io:**
-   ```bash
-   fly auth login
-   ```
-2. **Deploy Briefcase to a new Sprite:**
-   ```bash
-   ./scripts/deploy_to_sprite.sh
-   ```
-3. **Connect Sprites Connectors in Fly Dashboard (`Sandboxes -> Connectors`):**
-   - **Box** (OAuth)
-   - **Pinecone** (API key)
-   - **Deepgram** (API key)
-   - **LLM** — **Google Gemini** (free AI Studio key), **OpenRouter**, **Anthropic**, or **OpenAI**
-   *(Checkpoints, Scheduled Automations, and Fly Egress Audit Logs run natively via `sprite-env` with zero tokens!)*
-4. **Enforce Air-Gap Egress & Box Connector Block-Lists:**
-   ```bash
-   ./scripts/lockdown_policies.sh
-   ```
-5. **Run local smoke checks:**
-   ```bash
-   .venv/bin/python backend/test_smoke.py
-   ```
+```bash
+# 1. Sign in to Fly.io
+fly auth login
+
+# 2. Deploy Briefcase to your Sprite (installs pdftotext, ffmpeg, Python venv, HTTP service & cron)
+./scripts/deploy_to_sprite.sh
+
+# 3. Connect Box, Pinecone, Deepgram, and an LLM in Fly Dashboard -> Sandboxes -> Connectors
+# 4. Enforce air-gap egress & Box endpoint block-lists
+./scripts/lockdown_policies.sh
+
+# Run local smoke checks
+.venv/bin/python backend/test_smoke.py
+```

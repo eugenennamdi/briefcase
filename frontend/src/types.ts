@@ -140,7 +140,7 @@ export interface BriefingItem {
 
 export interface ChatMessage {
   id: number;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "incident";
   content: string;
   tools: Array<{ name: string; args: Record<string, unknown>; result_preview: string }>;
   audio_filename: string;

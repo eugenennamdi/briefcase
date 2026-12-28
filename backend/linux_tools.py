@@ -183,7 +183,7 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
     )
     script_path.write_text(prelude + "\n" + code, encoding="utf-8")
 
-    before_files = set(db.ARTIFACTS_DIR.iterdir())
+    before_mtimes = {p: p.stat().st_mtime_ns for p in db.ARTIFACTS_DIR.iterdir() if p.is_file()}
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(
@@ -200,8 +200,15 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
             },
         )
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        after_files = set(db.ARTIFACTS_DIR.iterdir())
-        new_files = sorted(after_files - before_files, key=lambda p: p.stat().st_mtime)
+        new_files = sorted(
+            [
+                p
+                for p in db.ARTIFACTS_DIR.iterdir()
+                if p.is_file()
+                and (p not in before_mtimes or p.stat().st_mtime_ns > before_mtimes[p])
+            ],
+            key=lambda p: p.stat().st_mtime_ns,
+        )
         # Also move any png/csv/md generated inside run_dir into ARTIFACTS_DIR
         for p in run_dir.iterdir():
             if p.name != "run.py" and p.suffix.lower() in (".png", ".csv", ".md", ".pdf", ".json"):

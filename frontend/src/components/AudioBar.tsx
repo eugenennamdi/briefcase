@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Pause, Play, Volume2 } from "lucide-react";
+import { Pause, Play } from "@phosphor-icons/react";
 
 interface AudioBarProps {
   src: string;
-  accent?: "emerald" | "amber";
+  label?: string;
   compact?: boolean;
 }
 
@@ -14,7 +14,7 @@ function fmt(sec: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export function AudioBar({ src, accent = "amber", compact = false }: AudioBarProps) {
+export function AudioBar({ src, label, compact = false }: AudioBarProps) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
@@ -29,11 +29,8 @@ export function AudioBar({ src, accent = "amber", compact = false }: AudioBarPro
   const toggle = () => {
     const el = audioRef.current;
     if (!el) return;
-    if (playing) {
-      el.pause();
-    } else {
-      el.play().catch(() => {});
-    }
+    if (playing) el.pause();
+    else el.play().catch(() => {});
   };
 
   const seek = (ratio: number) => {
@@ -43,15 +40,10 @@ export function AudioBar({ src, accent = "amber", compact = false }: AudioBarPro
   };
 
   const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
-  const barColor = accent === "emerald" ? "bg-emerald-400" : "bg-amber-400";
-  const btnColor =
-    accent === "emerald"
-      ? "border-emerald-500/35 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-950/80"
-      : "border-amber-500/35 bg-amber-950/50 text-amber-300 hover:bg-amber-950/80";
 
   return (
     <div
-      className={`flex items-center gap-2.5 rounded-lg border border-[#252B37] bg-[#0B0D10] ${
+      className={`flex items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] ${
         compact ? "px-2.5 py-1.5" : "px-3 py-2"
       }`}
     >
@@ -70,14 +62,20 @@ export function AudioBar({ src, accent = "amber", compact = false }: AudioBarPro
         type="button"
         onClick={toggle}
         aria-label={playing ? "Pause audio" : "Play audio"}
-        className={`pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full border ${btnColor}`}
+        className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-hover)]"
       >
         {playing ? (
-          <Pause className="h-3 w-3 fill-current" />
+          <Pause size={12} weight="fill" />
         ) : (
-          <Play className="ml-0.5 h-3 w-3 fill-current" />
+          <Play size={12} weight="fill" className="translate-x-[0.5px]" />
         )}
       </button>
+
+      {label && (
+        <span className="hidden shrink-0 text-xs font-medium text-[var(--text-primary)] sm:inline">
+          {label}
+        </span>
+      )}
 
       <div
         role="slider"
@@ -90,18 +88,17 @@ export function AudioBar({ src, accent = "amber", compact = false }: AudioBarPro
           const rect = e.currentTarget.getBoundingClientRect();
           seek((e.clientX - rect.left) / rect.width);
         }}
-        className="relative h-1.5 flex-1 cursor-pointer overflow-hidden rounded-full bg-[#1E2430]"
+        className="relative h-1.5 min-w-[72px] flex-1 cursor-pointer overflow-hidden rounded-full bg-[var(--border-strong)]"
       >
         <div
-          className={`h-full rounded-full ${barColor}`}
+          className="h-full rounded-full bg-[var(--accent-solid)]"
           style={{ width: `${pct}%`, transition: "width 120ms linear" }}
         />
       </div>
 
-      <span className="font-mono-tech shrink-0 text-[10px] text-[#8C94A4]">
+      <span className="font-mono-num shrink-0 pr-1 text-[11px] text-[var(--text-secondary)]">
         {fmt(current)} / {fmt(duration)}
       </span>
-      <Volume2 className="hidden h-3 w-3 shrink-0 text-[#5A6273] sm:block" />
     </div>
   );
 }
