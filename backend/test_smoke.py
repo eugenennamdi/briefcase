@@ -73,6 +73,31 @@ print(f'TOTAL={sum(vals):.2f}')
     assert ev["blocked"] is True
     assert len(db.list_gateway_events()) == 1
 
+    # Verify saved threads & sliding window ordering bug fix (must return NEWEST 16 in chronological order!)
+    t1 = db.create_thread("Long test chat")
+    for idx in range(1, 23):
+        db.append_chat_message(role="user" if idx % 2 else "assistant", content=f"msg-{idx}", thread_id=t1["id"])
+    recent16 = db.list_chat_messages(limit=16, thread_id=t1["id"])
+    assert len(recent16) == 16 and recent16[0]["content"] == "msg-7" and recent16[-1]["content"] == "msg-22", (
+        f"Expected msg-7..msg-22, got {[m['content'] for m in recent16]}"
+    )
+    t2 = db.create_thread("Second chat")
+    db.append_chat_message(role="user", content="Remember my dog is named Milo", thread_id=t2["id"])
+    threads = db.list_threads()
+    assert len(threads) == 2 and threads[0]["id"] == t2["id"]
+    assert threads[0]["title"].startswith("Second chat")
+
+    # Verify personal memory & reminders CRUD + dedupe
+    m1 = db.save_memory(content="User lives in Unit 4B", kind="fact", category="profile")
+    m1_dup = db.save_memory(content="user lives in unit 4b", kind="fact", category="profile")
+    assert m1["id"] == m1_dup["id"], "Duplicate active fact should update in place"
+    rem = db.save_memory(content="Cancel Figma trial", kind="reminder", due_date="2026-12-30")
+    assert rem["kind"] == "reminder" and rem["due_date"] == "2026-12-30"
+    done_rem = db.update_memory(rem["id"], status="done")
+    assert done_rem and done_rem["status"] == "done"
+    assert len(db.list_memories(status="active")) == 1
+    assert db.delete_memory(m1["id"]) is not None
+
     print("ALL SMOKE CHECKS PASSED!")
 
 

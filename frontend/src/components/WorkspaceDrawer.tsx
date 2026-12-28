@@ -16,15 +16,17 @@ import { AudioBar } from "./AudioBar";
 import type {
   ArtifactItem,
   BriefingItem,
+  ChatThread,
   CheckpointItem,
   GatewayEvent,
+  MemoryItem,
   SecurityIncident,
   SecurityProbeResult,
   SystemStatus,
   VaultDocument,
 } from "../types";
 
-export type DrawerTab = "files" | "briefings" | "safety";
+export type DrawerTab = "files" | "memory" | "briefings" | "safety";
 
 interface WorkspaceDrawerProps {
   open: boolean;
@@ -36,6 +38,9 @@ interface WorkspaceDrawerProps {
   artifacts: ArtifactItem[];
   briefings: BriefingItem[];
   incidents: SecurityIncident[];
+  memories: MemoryItem[];
+  threads: ChatThread[];
+  activeThreadId: string | null;
   gatewayEvents: GatewayEvent[];
   probeResult: SecurityProbeResult | null;
   busyAction: string | null;
@@ -48,6 +53,12 @@ interface WorkspaceDrawerProps {
   onTestSafety: () => void;
   onInspectImage: (url: string, title: string) => void;
   onPeekDocument: (doc: VaultDocument) => void;
+  onAddMemory: (content: string, kind: "fact" | "reminder", dueDate: string) => Promise<void>;
+  onToggleMemory: (mem: MemoryItem) => void;
+  onDeleteMemory: (id: number) => void;
+  onSelectThread: (threadId: string) => void;
+  onNewChat: () => void;
+  onDeleteThread: (threadId: string) => void;
 }
 
 function formatTimestamp(raw?: string | number): string {
@@ -111,7 +122,8 @@ function describeGatewayEvent(ev: GatewayEvent): { provider: string; action: str
   if (path.includes("/files/") && path.includes("/content")) return { provider, action: "Download file" };
   if (path.includes("/embed")) return { provider, action: "Embed text" };
   if (path.includes("/vectors/query")) return { provider, action: "Search memory" };
-  if (path.includes("/vectors/upsert")) return { provider, action: "Index document" };
+  if (path.includes("/vectors/upsert")) return { provider, action: "Index memory" };
+  if (path.includes("/vectors/delete")) return { provider, action: "Forget memory" };
   if (path.includes("/v1/speak")) return { provider, action: "Synthesize speech" };
   if (path.includes("/v1/listen")) return { provider, action: "Transcribe audio" };
 
@@ -128,6 +140,9 @@ export function WorkspaceDrawer({
   documents,
   artifacts,
   briefings,
+  memories,
+  threads,
+  activeThreadId,
   gatewayEvents,
   probeResult,
   busyAction,
@@ -140,11 +155,22 @@ export function WorkspaceDrawer({
   onTestSafety,
   onInspectImage,
   onPeekDocument,
+  onAddMemory,
+  onToggleMemory,
+  onDeleteMemory,
+  onSelectThread,
+  onNewChat,
+  onDeleteThread,
 }: WorkspaceDrawerProps) {
   const [fileFilter, setFileFilter] = useState<"ready" | "created" | "blocked">("ready");
   const [logMode, setLogMode] = useState<"gateway" | "network">("gateway");
   const [showAllSnapshots, setShowAllSnapshots] = useState(false);
   const [expandedBriefingId, setExpandedBriefingId] = useState<number | null>(null);
+  const [addingMemory, setAddingMemory] = useState(false);
+  const [memKind, setMemKind] = useState<"reminder" | "fact">("reminder");
+  const [memText, setMemText] = useState("");
+  const [memDue, setMemDue] = useState("");
+  const [savingMem, setSavingMem] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -160,6 +186,9 @@ export function WorkspaceDrawer({
 
   const readyDocs = documents.filter((d) => d.trust_status === "verified");
   const blockedDocs = documents.filter((d) => d.trust_status === "quarantined");
+  const reminders = memories.filter((m) => m.kind === "reminder");
+  const facts = memories.filter((m) => m.kind === "fact");
+  const activeMemoryCount = memories.filter((m) => m.status === "active").length;
   const env = status?.environment;
   const conns = status?.connectors;
   const checkpoints = status?.checkpoints ?? [];
@@ -202,10 +231,11 @@ export function WorkspaceDrawer({
             </button>
           </div>
 
-          <nav className="mt-3 flex items-center gap-6" aria-label="Workspace sections">
+          <nav className="mt-3 flex items-center gap-4 sm:gap-6" aria-label="Workspace sections">
             {(
               [
                 { id: "files", label: "Files", count: readyDocs.length },
+                { id: "memory", label: "Memory", count: activeMemoryCount },
                 { id: "briefings", label: "Briefings", count: briefings.length },
                 { id: "safety", label: "Safety", count: null },
               ] as const
@@ -448,6 +478,266 @@ export function WorkspaceDrawer({
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* MEMORY & CONVERSATIONS TAB */}
+          {tab === "memory" && (
+            <div className="space-y-8">
+              {/* 1. Reminders */}
+              <section>
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Reminders
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setAddingMemory((v) => !v)}
+                    className="pressable text-[12px] font-medium text-[var(--accent-text)] hover:underline"
+                  >
+                    {addingMemory ? "Cancel" : "Add note or reminder"}
+                  </button>
+                </div>
+
+                {addingMemory && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!memText.trim() || savingMem) return;
+                      setSavingMem(true);
+                      void onAddMemory(memText.trim(), memKind, memKind === "reminder" ? memDue : "")
+                        .then(() => {
+                          setMemText("");
+                          setMemDue("");
+                          setAddingMemory(false);
+                        })
+                        .finally(() => setSavingMem(false));
+                    }}
+                    className="enter-up mb-3 space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3"
+                  >
+                    <div className="flex items-center gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setMemKind("reminder")}
+                        className={
+                          memKind === "reminder"
+                            ? "font-semibold text-[var(--text-primary)]"
+                            : "font-medium text-[var(--text-tertiary)]"
+                        }
+                      >
+                        Reminder
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMemKind("fact")}
+                        className={
+                          memKind === "fact"
+                            ? "font-semibold text-[var(--text-primary)]"
+                            : "font-medium text-[var(--text-tertiary)]"
+                        }
+                      >
+                        Personal fact
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={memText}
+                      onChange={(e) => setMemText(e.target.value)}
+                      placeholder={
+                        memKind === "reminder"
+                          ? "e.g. Cancel Figma trial before Friday"
+                          : "e.g. Landlord email is leasing@maplegrove.com"
+                      }
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[16px] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none sm:text-[13px]"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      {memKind === "reminder" ? (
+                        <input
+                          type="date"
+                          value={memDue}
+                          onChange={(e) => setMemDue(e.target.value)}
+                          className="font-mono-num rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] focus:outline-none"
+                        />
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-tertiary)]">
+                          Remembered across all chats
+                        </span>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={!memText.trim() || savingMem}
+                        className="pressable h-8 rounded-[9px] bg-[var(--accent-solid)] px-3.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                      >
+                        {savingMem ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {reminders.length === 0 ? (
+                  <p className="border-y border-[var(--border-subtle)] py-4 text-[12.5px] text-[var(--text-tertiary)]">
+                    Say “remind me to…” in chat and Briefcase tracks it here and in your morning briefing.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {reminders.map((rem) => {
+                      const done = rem.status === "done";
+                      return (
+                        <div
+                          key={rem.id}
+                          className="flex items-start justify-between gap-3 py-2.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onToggleMemory(rem)}
+                            className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                          >
+                            <span
+                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                done
+                                  ? "border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white"
+                                  : "border-[var(--border-strong)] bg-[var(--bg-surface)]"
+                              }`}
+                            >
+                              {done && <Check size={10} weight="bold" />}
+                            </span>
+                            <div className="min-w-0">
+                              <p
+                                className={`text-[13px] leading-snug ${
+                                  done
+                                    ? "text-[var(--text-tertiary)] line-through"
+                                    : "font-medium text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {rem.content}
+                              </p>
+                              {rem.due_date && (
+                                <p className="font-mono-num mt-0.5 text-[11px] text-[var(--text-tertiary)]">
+                                  Due {rem.due_date}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Delete reminder"
+                            onClick={() => onDeleteMemory(rem.id)}
+                            className="pressable shrink-0 rounded-md p-1 text-[var(--text-tertiary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <X size={13} weight="bold" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* 2. Saved Facts & Preferences */}
+              <section>
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Saved facts
+                  </h3>
+                  <span className="text-[11.5px] text-[var(--text-tertiary)]">
+                    Cross-chat memory
+                  </span>
+                </div>
+
+                {facts.length === 0 ? (
+                  <p className="border-y border-[var(--border-subtle)] py-4 text-[12.5px] text-[var(--text-tertiary)]">
+                    Preferences, contacts, and personal details you share in conversation appear here.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {facts.map((fact) => (
+                      <div
+                        key={fact.id}
+                        className="flex items-start justify-between gap-3 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[13px] leading-snug text-[var(--text-primary)]">
+                            {fact.content}
+                          </p>
+                          <p className="mt-0.5 text-[11px] capitalize text-[var(--text-tertiary)]">
+                            {fact.category}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMemory(fact.id)}
+                          className="pressable shrink-0 rounded-md px-2 py-1 text-[11.5px] font-medium text-[var(--text-tertiary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                        >
+                          Forget
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* 3. Past Conversations */}
+              <section>
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Conversations
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNewChat();
+                      onClose();
+                    }}
+                    className="pressable text-[12px] font-medium text-[var(--accent-text)] hover:underline"
+                  >
+                    New chat
+                  </button>
+                </div>
+
+                {threads.length === 0 ? (
+                  <p className="border-y border-[var(--border-subtle)] py-4 text-[12.5px] text-[var(--text-tertiary)]">
+                    Your conversations are saved automatically so you can return to them anytime.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {threads.map((th) => {
+                      const isCurrent = th.id === activeThreadId;
+                      return (
+                        <div
+                          key={th.id}
+                          className="flex items-center justify-between gap-2 py-2.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectThread(th.id);
+                              onClose();
+                            }}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                              {th.title}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-[var(--text-tertiary)]">
+                              {isCurrent ? "Current · " : ""}
+                              {th.message_count} {th.message_count === 1 ? "message" : "messages"}
+                              {th.updated_at ? ` · ${formatTimestamp(th.updated_at)}` : ""}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Delete conversation"
+                            onClick={() => onDeleteThread(th.id)}
+                            className="pressable shrink-0 rounded-md p-1 text-[var(--text-tertiary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <X size={13} weight="bold" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             </div>
           )}
 

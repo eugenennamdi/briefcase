@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowsClockwise,
+  Brain,
   Camera,
   ChartBar,
+  ChatCircleText,
   FilePdf,
   FileText,
   FolderSimple,
@@ -14,14 +16,27 @@ import {
   Sun,
   UploadSimple,
 } from "@phosphor-icons/react";
-import type { VaultDocument } from "../types";
+import type { ChatThread, VaultDocument } from "../types";
 
 export interface PaletteItem {
   id: string;
-  group: "Actions" | "Your Box files" | "Workspace & safety";
+  group: "Actions" | "Past conversations" | "Your Box files" | "Workspace & safety";
   label: string;
   hint?: string;
-  icon: "chart" | "pdf" | "file" | "briefing" | "upload" | "sync" | "safety" | "attack" | "snapshot" | "theme" | "files";
+  icon:
+    | "chart"
+    | "pdf"
+    | "file"
+    | "briefing"
+    | "upload"
+    | "sync"
+    | "safety"
+    | "attack"
+    | "snapshot"
+    | "theme"
+    | "files"
+    | "memory"
+    | "chat";
   run: () => void;
 }
 
@@ -29,13 +44,15 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   documents: VaultDocument[];
+  threads: ChatThread[];
   darkMode: boolean;
   onRunPrompt: (prompt: string) => void;
   onPeekDocument: (doc: VaultDocument) => void;
+  onSelectThread: (threadId: string) => void;
   onUploadTrigger: () => void;
   onSyncBox: () => void;
   onGenerateBriefing: () => void;
-  onOpenDrawer: (tab: "files" | "briefings" | "safety") => void;
+  onOpenDrawer: (tab: "files" | "memory" | "briefings" | "safety") => void;
   onRunProbe: () => void;
   onTestSafety: () => void;
   onSaveSnapshot: () => void;
@@ -47,9 +64,11 @@ export function CommandPalette({
   open,
   onClose,
   documents,
+  threads,
   darkMode,
   onRunPrompt,
   onPeekDocument,
+  onSelectThread,
   onUploadTrigger,
   onSyncBox,
   onGenerateBriefing,
@@ -110,6 +129,14 @@ export function CommandPalette({
         icon: "sync",
         run: onSyncBox,
       },
+      ...threads.slice(0, 5).map<PaletteItem>((th) => ({
+        id: `thread-${th.id}`,
+        group: "Past conversations",
+        label: th.title,
+        hint: `${th.message_count} msgs`,
+        icon: "chat",
+        run: () => onSelectThread(th.id),
+      })),
       ...documents
         .filter((d) => d.trust_status === "verified")
         .map<PaletteItem>((d) => ({
@@ -120,6 +147,13 @@ export function CommandPalette({
           icon: "file",
           run: () => onPeekDocument(d),
         })),
+      {
+        id: "open-memory",
+        group: "Workspace & safety",
+        label: "Open Memory, reminders & history",
+        icon: "memory",
+        run: () => onOpenDrawer("memory"),
+      },
       {
         id: "open-files",
         group: "Workspace & safety",
@@ -167,9 +201,11 @@ export function CommandPalette({
     return base;
   }, [
     documents,
+    threads,
     darkMode,
     onRunPrompt,
     onPeekDocument,
+    onSelectThread,
     onUploadTrigger,
     onSyncBox,
     onGenerateBriefing,
@@ -251,13 +287,22 @@ export function CommandPalette({
         return <Camera size={16} weight="duotone" className={cls} />;
       case "files":
         return <FolderSimple size={16} weight="duotone" className={cls} />;
+      case "memory":
+        return <Brain size={16} weight="duotone" className={cls} />;
+      case "chat":
+        return <ChatCircleText size={16} weight="duotone" className={cls} />;
       case "theme":
         return darkMode ? <Sun size={16} weight="bold" className={cls} /> : <Moon size={16} weight="bold" className={cls} />;
     }
   };
 
   let runningIndex = -1;
-  const groups: Array<PaletteItem["group"]> = ["Actions", "Your Box files", "Workspace & safety"];
+  const groups: Array<PaletteItem["group"]> = [
+    "Actions",
+    "Past conversations",
+    "Your Box files",
+    "Workspace & safety",
+  ];
 
   return (
     <div

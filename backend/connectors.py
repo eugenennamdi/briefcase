@@ -25,6 +25,7 @@ SPRITES_API_VERSION = "2026-12-01"
 SPRITE_NAME = os.environ.get("SPRITE_NAME", "briefcase")
 PINECONE_INDEX = os.environ.get("PINECONE_INDEX", "briefcase-memory")
 PINECONE_NAMESPACE = os.environ.get("PINECONE_NAMESPACE", "verified-vault")
+PINECONE_MEMORY_NAMESPACE = os.environ.get("PINECONE_MEMORY_NAMESPACE", "personal-memory")
 
 
 @dataclass
@@ -546,6 +547,95 @@ class SpritesGateway:
             }
             for m in matches
         ]
+
+    async def pinecone_upsert_memory(
+        self,
+        *,
+        memory_id: int,
+        content: str,
+        kind: str,
+        category: str,
+        due_date: str = "",
+    ) -> str:
+        """Index a personal memory or reminder into Pinecone's personal-memory namespace."""
+        await self.pinecone_ensure_index()
+        vectors_raw = await self.pinecone_embed([content], input_type="passage")
+        if not vectors_raw:
+            return ""
+        vec_id = f"mem::{memory_id}"
+        data_prefix = db.get_kv("pinecone_data_prefix", f"/indexes/{PINECONE_INDEX}")
+        await self.request(
+            self._pinecone(),
+            "POST",
+            f"{data_prefix}/vectors/upsert",
+            headers={
+                "Content-Type": "application/json",
+                "X-Pinecone-API-Version": "2025-04",
+            },
+            json_body={
+                "vectors": [
+                    {
+                        "id": vec_id,
+                        "values": vectors_raw[0],
+                        "metadata": {
+                            "memory_id": memory_id,
+                            "kind": kind,
+                            "category": category,
+                            "due_date": due_date,
+                            "text": content[:1500],
+                        },
+                    }
+                ],
+                "namespace": PINECONE_MEMORY_NAMESPACE,
+            },
+        )
+        return vec_id
+
+    async def pinecone_query_memories(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
+        """Semantic recall across the user's personal facts and reminders in Pinecone."""
+        vectors = await self.pinecone_embed([query], input_type="query")
+        if not vectors:
+            return []
+        data_prefix = db.get_kv("pinecone_data_prefix", f"/indexes/{PINECONE_INDEX}")
+        resp = await self.request(
+            self._pinecone(),
+            "POST",
+            f"{data_prefix}/query",
+            headers={
+                "Content-Type": "application/json",
+                "X-Pinecone-API-Version": "2025-04",
+            },
+            json_body={
+                "vector": vectors[0],
+                "topK": top_k,
+                "namespace": PINECONE_MEMORY_NAMESPACE,
+                "includeMetadata": True,
+            },
+        )
+        matches = resp.json().get("matches", [])
+        return [
+            {
+                "id": m.get("id"),
+                "score": round(float(m.get("score", 0.0)), 4),
+                **(m.get("metadata") or {}),
+            }
+            for m in matches
+        ]
+
+    async def pinecone_delete_memory(self, vec_id: str) -> None:
+        if not vec_id:
+            return
+        data_prefix = db.get_kv("pinecone_data_prefix", f"/indexes/{PINECONE_INDEX}")
+        await self.request(
+            self._pinecone(),
+            "POST",
+            f"{data_prefix}/vectors/delete",
+            headers={
+                "Content-Type": "application/json",
+                "X-Pinecone-API-Version": "2025-04",
+            },
+            json_body={"ids": [vec_id], "namespace": PINECONE_MEMORY_NAMESPACE},
+        )
 
     # ------------------------------------------------------------------
     # LLM Connector (OpenRouter Managed/BYOK, Gemini, OpenAI, or Anthropic)

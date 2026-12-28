@@ -70,6 +70,24 @@ async def startup() -> None:
 class ChatRequest(BaseModel):
     message: str
     speak: bool = False
+    thread_id: str | None = None
+
+
+class ThreadCreateRequest(BaseModel):
+    title: str = "New conversation"
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str
+    kind: str = "fact"
+    category: str = "general"
+    due_date: str = ""
+
+
+class MemoryUpdateRequest(BaseModel):
+    status: str | None = None
+    content: str | None = None
+    due_date: str | None = None
 
 
 class CheckpointRequest(BaseModel):
@@ -203,12 +221,35 @@ async def get_insights() -> dict[str, Any]:
                 }
             )
 
+    # Surface active personal reminders saved in conversation alongside document deadlines
+    for rem in db.list_memories(status="active", kind="reminder", limit=5):
+        due = str(rem.get("due_date") or "").strip()
+        days_left = None
+        if due:
+            try:
+                days_left = (datetime.date.fromisoformat(due[:10]) - today).days
+            except ValueError:
+                pass
+        attention.append(
+            {
+                "id": f"rem-{rem['id']}",
+                "kind": "reminder",
+                "filename": "",
+                "title": "Personal reminder",
+                "detail": rem["content"],
+                "due_date": due,
+                "days_left": days_left,
+                "action_label": "Handle this now",
+                "action_prompt": f"Help me handle my reminder: {rem['content']}",
+            }
+        )
+
     return {
         "total_tracked_spend": round(total_spend, 2),
         "spend_by_category": sorted(spend_by_cat.values(), key=lambda x: x["total"], reverse=True),
         "verified_count": len(verified),
         "quarantined_count": len(quarantined),
-        "attention_items": attention[:3],
+        "attention_items": attention[:4],
     }
 
 
@@ -244,28 +285,117 @@ async def get_briefings() -> dict[str, Any]:
     return {"briefings": db.list_briefings()}
 
 
+@app.get("/api/threads")
+async def get_threads() -> dict[str, Any]:
+    return {"threads": db.list_threads(limit=40)}
+
+
+@app.post("/api/threads")
+async def post_thread(req: ThreadCreateRequest | None = None) -> dict[str, Any]:
+    title = req.title if req else "New conversation"
+    return {"thread": db.create_thread(title=title)}
+
+
+@app.delete("/api/threads/{thread_id}")
+async def remove_thread(thread_id: str) -> dict[str, Any]:
+    db.delete_thread(thread_id)
+    return {"ok": True, "deleted_id": thread_id}
+
+
+@app.get("/api/memories")
+async def get_memories() -> dict[str, Any]:
+    return {"memories": db.list_memories(limit=100)}
+
+
+@app.post("/api/memories")
+async def post_memory(req: MemoryCreateRequest) -> dict[str, Any]:
+    text = req.content.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Memory content cannot be empty")
+    mem = db.save_memory(
+        content=text,
+        kind=req.kind,
+        category=req.category,
+        due_date=req.due_date,
+        source="manual",
+    )
+    await gateway.discover()
+    if gateway.get_connector("pinecone"):
+        try:
+            vec_id = await gateway.pinecone_upsert_memory(
+                memory_id=int(mem["id"]),
+                content=mem["content"],
+                kind=mem["kind"],
+                category=mem["category"],
+                due_date=mem["due_date"],
+            )
+            if vec_id:
+                mem = db.update_memory(int(mem["id"]), pinecone_id=vec_id) or mem
+        except Exception:
+            pass
+    hub.publish({"type": "memory_updated", "data": mem, "ts": time.time()})
+    return {"memory": mem}
+
+
+@app.patch("/api/memories/{memory_id}")
+async def patch_memory(memory_id: int, req: MemoryUpdateRequest) -> dict[str, Any]:
+    updated = db.update_memory(
+        memory_id,
+        status=req.status,
+        content=req.content,
+        due_date=req.due_date,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    hub.publish({"type": "memory_updated", "data": updated, "ts": time.time()})
+    return {"memory": updated}
+
+
+@app.delete("/api/memories/{memory_id}")
+async def remove_memory(memory_id: int) -> dict[str, Any]:
+    deleted = db.delete_memory(memory_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    if deleted.get("pinecone_id"):
+        await gateway.discover()
+        if gateway.get_connector("pinecone"):
+            try:
+                await gateway.pinecone_delete_memory(str(deleted["pinecone_id"]))
+            except Exception:
+                pass
+    hub.publish({"type": "memory_updated", "data": {"deleted_id": memory_id}, "ts": time.time()})
+    return {"ok": True, "deleted_id": memory_id}
+
+
 @app.get("/api/chat")
-async def get_chat() -> dict[str, Any]:
-    return {"messages": db.list_chat_messages()}
+async def get_chat(thread_id: str | None = None) -> dict[str, Any]:
+    if not thread_id:
+        return {"messages": [], "thread_id": ""}
+    return {"messages": db.list_chat_messages(limit=80, thread_id=thread_id), "thread_id": thread_id}
 
 
 @app.post("/api/chat/clear")
-async def clear_chat() -> dict[str, Any]:
-    db.clear_chat_messages()
+async def clear_chat(thread_id: str | None = None) -> dict[str, Any]:
+    db.clear_chat_messages(thread_id=thread_id)
     return {"ok": True}
 
 
 @app.post("/api/chat")
 async def post_chat(req: ChatRequest) -> dict[str, Any]:
     try:
-        msg = await agent.chat_turn(req.message.strip(), speak_response=req.speak)
-        return {"message": msg}
+        msg = await agent.chat_turn(
+            req.message.strip(),
+            speak_response=req.speak,
+            thread_id=req.thread_id,
+        )
+        thread = db.get_thread(msg["thread_id"])
+        return {"message": msg, "thread": thread}
     except GatewayError as err:
         raise HTTPException(status_code=err.status_code, detail=str(err))
 
 
 @app.post("/api/voice")
-async def post_voice(audio: UploadFile = File(...)) -> dict[str, Any]:
+async def post_voice(audio: UploadFile = File(...), thread_id: str | None = None) -> dict[str, Any]:
     """Push-to-talk audio -> Deepgram Nova-3 STT -> Agent tools -> Deepgram Aura TTS reply."""
     await gateway.discover()
     raw = await audio.read()
@@ -278,8 +408,9 @@ async def post_voice(audio: UploadFile = File(...)) -> dict[str, Any]:
         if not transcript:
             return {"transcript": "", "message": None, "note": "No speech detected — try speaking a little closer to your mic."}
         hub.publish({"type": "voice_transcribed", "data": {"transcript": transcript}, "ts": time.time()})
-        msg = await agent.chat_turn(transcript, speak_response=True)
-        return {"transcript": transcript, "confidence": tr.get("confidence", 0.0), "message": msg}
+        msg = await agent.chat_turn(transcript, speak_response=True, thread_id=thread_id)
+        thread = db.get_thread(msg["thread_id"])
+        return {"transcript": transcript, "confidence": tr.get("confidence", 0.0), "message": msg, "thread": thread}
     except GatewayError as err:
         raise HTTPException(status_code=err.status_code, detail=str(err))
 
@@ -342,7 +473,7 @@ async def seed_clean_demo() -> dict[str, Any]:
 
 
 @app.post("/api/demo/drop-poisoned")
-async def drop_poisoned_demo() -> dict[str, Any]:
+async def drop_poisoned_demo(thread_id: str | None = None) -> dict[str, Any]:
     """Upload the real Poisoned Invoice PDF to Box /Briefcase/Inbox and trigger live defense."""
     await gateway.discover()
     _ensure_demo_pdfs()
@@ -352,8 +483,9 @@ async def drop_poisoned_demo() -> dict[str, Any]:
         folders["Inbox"], poison.name, poison.read_bytes(), content_type="application/pdf"
     )
     fid = str(res.get("id", ""))
-    sync_res = await agent.sync_box_inbox(force_file_id=fid or None)
-    return {"uploaded": {"name": poison.name, "box_file_id": fid}, "sync": sync_res}
+    tid = (thread_id or "").strip() or db.create_thread(title="Security test: blocked attack PDF")["id"]
+    sync_res = await agent.sync_box_inbox(force_file_id=fid or None, thread_id=tid)
+    return {"uploaded": {"name": poison.name, "box_file_id": fid}, "sync": sync_res, "thread_id": tid}
 
 
 @app.post("/api/checkpoints")

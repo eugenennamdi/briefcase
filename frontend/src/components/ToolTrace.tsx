@@ -21,6 +21,14 @@ function describeTool(tool: ToolEntry): string {
       return "Synced new files from Box";
     case "run_security_audit":
       return "Checked workspace privacy & locks";
+    case "remember_personal_fact":
+      return "Saved to personal memory";
+    case "add_reminder":
+      return "Saved reminder";
+    case "update_personal_memory":
+      return "Updated personal memory";
+    case "search_personal_memory":
+      return "Checked personal memory";
     default:
       return tool.name.replace(/_/g, " ");
   }

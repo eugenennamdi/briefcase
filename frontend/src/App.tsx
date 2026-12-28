@@ -32,8 +32,10 @@ import type {
   ArtifactItem,
   BriefingItem,
   ChatMessage,
+  ChatThread,
   GatewayEvent,
   InsightsData,
+  MemoryItem,
   SecurityIncident,
   SecurityProbeResult,
   SystemStatus,
@@ -77,6 +79,16 @@ export default function App() {
   const [gatewayEvents, setGatewayEvents] = useState<GatewayEvent[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [briefings, setBriefings] = useState<BriefingItem[]>([]);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem("briefcase-thread-id") || null;
+    } catch {
+      return null;
+    }
+  });
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [probeResult, setProbeResult] = useState<SecurityProbeResult | null>(null);
 
@@ -131,9 +143,18 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
     try {
-      const [st, ins, docs, incs, gws, arts, brs, ch] = await Promise.all([
+      if (activeThreadId) localStorage.setItem("briefcase-thread-id", activeThreadId);
+      else localStorage.removeItem("briefcase-thread-id");
+    } catch {}
+  }, [activeThreadId]);
+
+  const refreshAll = useCallback(async (threadOverride?: string | null) => {
+    const tid = threadOverride !== undefined ? threadOverride : activeThreadIdRef.current;
+    try {
+      const [st, ins, docs, incs, gws, arts, brs, mems, ths, ch] = await Promise.all([
         api.getStatus(),
         api.getInsights(),
         api.getDocuments(),
@@ -141,7 +162,9 @@ export default function App() {
         api.getGatewayEvents(),
         api.getArtifacts(),
         api.getBriefings(),
-        api.getChat(),
+        api.getMemories(),
+        api.getThreads(),
+        api.getChat(tid),
       ]);
       setStatus(st);
       setInsights(ins);
@@ -150,6 +173,8 @@ export default function App() {
       setGatewayEvents(gws.events);
       setArtifacts(arts.artifacts);
       setBriefings(brs.briefings);
+      setMemories(mems.memories);
+      setThreads(ths.threads);
       setMessages(ch.messages);
     } catch (err) {
       setErrorNotice(err instanceof Error ? err.message : "Could not reach Briefcase");
@@ -179,7 +204,8 @@ export default function App() {
           parsed.type === "security_incident" ||
           parsed.type === "sync_complete" ||
           parsed.type === "briefing_created" ||
-          parsed.type === "checkpoint_created"
+          parsed.type === "checkpoint_created" ||
+          parsed.type === "memory_updated"
         ) {
           setLiveStage("");
           void refreshAll();
@@ -241,13 +267,33 @@ export default function App() {
     });
   };
 
+  const startNewChat = () => {
+    activeThreadIdRef.current = null;
+    setActiveThreadId(null);
+    setMessages([]);
+    setPendingUserText(null);
+  };
+
+  const selectThread = (threadId: string) => {
+    activeThreadIdRef.current = threadId;
+    setActiveThreadId(threadId);
+    void refreshAll(threadId);
+  };
+
   const handleSendText = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || busyAction) return;
     setInput("");
     setPendingUserText(text);
     const ok = await runAction("chat", "Thinking through your files…", async () => {
-      const res = await api.sendChat(text, speakReplies);
+      const res = await api.sendChat(text, speakReplies, activeThreadIdRef.current);
+      if (res.thread?.id) {
+        activeThreadIdRef.current = res.thread.id;
+        setActiveThreadId(res.thread.id);
+      } else if (res.message.thread_id) {
+        activeThreadIdRef.current = res.message.thread_id;
+        setActiveThreadId(res.message.thread_id);
+      }
       if (res.message.audio_filename) {
         setAutoPlayMessageId(res.message.id);
       }
@@ -288,10 +334,17 @@ export default function App() {
         }
         const blob = new Blob(chunksRef.current, { type: mr.mimeType || "audio/webm" });
         void runAction("voice", "Transcribing your voice…", async () => {
-          const res = await api.sendVoice(blob);
+          const res = await api.sendVoice(blob, activeThreadIdRef.current);
           if (!res.message && res.note) {
             setErrorNotice(res.note);
             return;
+          }
+          if (res.thread?.id) {
+            activeThreadIdRef.current = res.thread.id;
+            setActiveThreadId(res.thread.id);
+          } else if (res.message?.thread_id) {
+            activeThreadIdRef.current = res.message.thread_id;
+            setActiveThreadId(res.message.thread_id);
           }
           if (res.message?.audio_filename) {
             setAutoPlayMessageId(res.message.id);
@@ -372,9 +425,7 @@ export default function App() {
             type="button"
             onClick={() => {
               if (messages.length > 0 && !busyAction) {
-                void runAction("clear", "Starting fresh…", async () => {
-                  await api.clearChat();
-                });
+                startNewChat();
               }
             }}
             className="pressable flex shrink-0 items-center gap-1.5 rounded-full py-1 pr-1 sm:gap-2 sm:pr-2"
@@ -395,11 +446,7 @@ export default function App() {
               type="button"
               disabled={busyAction !== null}
               aria-label="New conversation"
-              onClick={() =>
-                void runAction("clear", "Starting fresh…", async () => {
-                  await api.clearChat();
-                })
-              }
+              onClick={startNewChat}
               className="pressable hover-surface inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:w-auto sm:px-2.5"
             >
               <NotePencil size={14} weight="bold" />
@@ -528,7 +575,11 @@ export default function App() {
                 }
                 onTestSafety={() =>
                   void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-                    await api.dropPoisonedDemo();
+                    const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
+                    if (res.thread_id) {
+                      activeThreadIdRef.current = res.thread_id;
+                      setActiveThreadId(res.thread_id);
+                    }
                   })
                 }
               />
@@ -565,13 +616,23 @@ export default function App() {
                       </p>
                     </div>
                     <div className="mt-3 flex items-center justify-between gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => openDocumentByName(topAttention.filename)}
-                        className="pressable text-xs font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
-                      >
-                        Read lease
-                      </button>
+                      {topAttention.filename ? (
+                        <button
+                          type="button"
+                          onClick={() => openDocumentByName(topAttention.filename)}
+                          className="pressable text-xs font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                        >
+                          Read lease
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openDrawer("memory")}
+                          className="pressable text-xs font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                        >
+                          View reminders
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busyAction !== null}
@@ -1007,7 +1068,11 @@ export default function App() {
                 }
                 onTestSafety={() =>
                   void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-                    await api.dropPoisonedDemo();
+                    const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
+                    if (res.thread_id) {
+                      activeThreadIdRef.current = res.thread_id;
+                      setActiveThreadId(res.thread_id);
+                    }
                   })
                 }
               />
@@ -1041,9 +1106,11 @@ export default function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         documents={documents}
+        threads={threads}
         darkMode={darkMode}
         onRunPrompt={(prompt) => void handleSendText(prompt)}
         onPeekDocument={(doc) => setPeekDoc(doc)}
+        onSelectThread={selectThread}
         onUploadTrigger={() => globalUploadRef.current?.click()}
         onSyncBox={() =>
           void runAction("sync", "Checking Box for new files…", async () => {
@@ -1064,7 +1131,11 @@ export default function App() {
         }
         onTestSafety={() =>
           void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-            await api.dropPoisonedDemo();
+            const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
+            if (res.thread_id) {
+              activeThreadIdRef.current = res.thread_id;
+              setActiveThreadId(res.thread_id);
+            }
           })
         }
         onSaveSnapshot={() =>
@@ -1096,6 +1167,9 @@ export default function App() {
         artifacts={artifacts}
         briefings={briefings}
         incidents={incidents}
+        memories={memories}
+        threads={threads}
+        activeThreadId={activeThreadId}
         gatewayEvents={gatewayEvents}
         probeResult={probeResult}
         busyAction={busyAction}
@@ -1128,11 +1202,39 @@ export default function App() {
         }
         onTestSafety={() =>
           void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-            await api.dropPoisonedDemo();
+            const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
+            if (res.thread_id) {
+              activeThreadIdRef.current = res.thread_id;
+              setActiveThreadId(res.thread_id);
+            }
           })
         }
         onInspectImage={(url, title) => setLightbox({ url, title })}
         onPeekDocument={(doc) => setPeekDoc(doc)}
+        onAddMemory={async (content, kind, dueDate) => {
+          await api.createMemory({ content, kind, due_date: dueDate });
+          await refreshAll();
+        }}
+        onToggleMemory={(mem) => {
+          const next = mem.status === "done" ? "active" : "done";
+          void api.updateMemory(mem.id, { status: next }).then(() => refreshAll());
+        }}
+        onDeleteMemory={(id) => {
+          void api.deleteMemory(id).then(() => refreshAll());
+        }}
+        onSelectThread={selectThread}
+        onNewChat={startNewChat}
+        onDeleteThread={(tid) => {
+          const wasActive = activeThreadIdRef.current === tid;
+          void api.deleteThread(tid).then(() => {
+            if (wasActive) {
+              startNewChat();
+              void refreshAll(null);
+            } else {
+              void refreshAll();
+            }
+          });
+        }}
       />
 
       {/* Fullscreen Chart Lightbox */}

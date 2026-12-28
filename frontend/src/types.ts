@@ -136,7 +136,7 @@ export interface SourceCitation {
 
 export interface AttentionItem {
   id: string;
-  kind: "deadline" | "security";
+  kind: "deadline" | "security" | "reminder";
   filename: string;
   title: string;
   detail: string;
@@ -172,8 +172,32 @@ export interface BriefingItem {
   created_at: number;
 }
 
+export interface ChatThread {
+  id: string;
+  title: string;
+  summary: string;
+  message_count: number;
+  last_preview: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface MemoryItem {
+  id: number;
+  kind: "fact" | "reminder";
+  content: string;
+  category: string;
+  due_date: string;
+  status: "active" | "done";
+  source: string;
+  pinecone_id: string;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface ChatMessage {
   id: number;
+  thread_id?: string;
   role: "user" | "assistant" | "incident";
   content: string;
   tools: Array<{ name: string; args: Record<string, unknown>; result_preview: string }>;

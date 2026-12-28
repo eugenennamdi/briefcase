@@ -41,7 +41,7 @@ flowchart LR
 ## Partner Connectors Used
 
 - **Box (OAuth Connector):** Syncs `/Briefcase/Inbox`, saves Python-generated charts, CSVs, incident reports, and audio briefings via `POST /upload/files/content`, and blocks sharing endpoints via gateway policy.
-- **Pinecone (BYOK Connector):** Uses hosted embeddings (`/embed`) and vector search (`briefcase-memory`) over verified documents only — quarantined files never enter memory.
+- **Pinecone (BYOK Connector):** Uses hosted embeddings (`/embed`) and dual-namespace vector search (`briefcase-memory`) — `verified-vault` for verified Box documents (quarantined files never enter memory) and `personal-memory` for durable cross-chat facts, preferences, and reminders.
 - **Deepgram (BYOK Connector):** Nova-3 speech-to-text for voice commands & audio memos, plus Aura text-to-speech normalized with `ffmpeg` for spoken replies and daily `.mp3` morning briefings.
 
 ---

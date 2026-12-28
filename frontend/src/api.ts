@@ -2,8 +2,10 @@ import type {
   ArtifactItem,
   BriefingItem,
   ChatMessage,
+  ChatThread,
   GatewayEvent,
   InsightsData,
+  MemoryItem,
   SecurityIncident,
   SecurityProbeResult,
   SystemStatus,
@@ -33,23 +35,65 @@ export const api = {
   getGatewayEvents: () => jsonReq<{ events: GatewayEvent[] }>("/api/gateway-events"),
   getArtifacts: () => jsonReq<{ artifacts: ArtifactItem[] }>("/api/artifacts"),
   getBriefings: () => jsonReq<{ briefings: BriefingItem[] }>("/api/briefings"),
-  getChat: () => jsonReq<{ messages: ChatMessage[] }>("/api/chat"),
-  clearChat: () => jsonReq<{ ok: boolean }>("/api/chat/clear", { method: "POST" }),
 
-  sendChat: (message: string, speak = false) =>
-    jsonReq<{ message: ChatMessage }>("/api/chat", {
+  getThreads: () => jsonReq<{ threads: ChatThread[] }>("/api/threads"),
+  deleteThread: (threadId: string) =>
+    jsonReq<{ ok: boolean }>(`/api/threads/${encodeURIComponent(threadId)}`, { method: "DELETE" }),
+
+  getMemories: () => jsonReq<{ memories: MemoryItem[] }>("/api/memories"),
+  createMemory: (payload: {
+    content: string;
+    kind?: "fact" | "reminder";
+    category?: string;
+    due_date?: string;
+  }) =>
+    jsonReq<{ memory: MemoryItem }>("/api/memories", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, speak }),
+      body: JSON.stringify(payload),
+    }),
+  updateMemory: (
+    memoryId: number,
+    payload: { status?: "active" | "done"; content?: string; due_date?: string }
+  ) =>
+    jsonReq<{ memory: MemoryItem }>(`/api/memories/${memoryId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteMemory: (memoryId: number) =>
+    jsonReq<{ ok: boolean }>(`/api/memories/${memoryId}`, { method: "DELETE" }),
+
+  getChat: (threadId?: string | null) =>
+    jsonReq<{ messages: ChatMessage[]; thread_id: string }>(
+      threadId ? `/api/chat?thread_id=${encodeURIComponent(threadId)}` : "/api/chat"
+    ),
+  clearChat: (threadId?: string | null) =>
+    jsonReq<{ ok: boolean }>(
+      threadId ? `/api/chat/clear?thread_id=${encodeURIComponent(threadId)}` : "/api/chat/clear",
+      { method: "POST" }
+    ),
+
+  sendChat: (message: string, speak = false, threadId?: string | null) =>
+    jsonReq<{ message: ChatMessage; thread?: ChatThread }>("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, speak, thread_id: threadId || undefined }),
     }),
 
-  sendVoice: async (blob: Blob) => {
+  sendVoice: async (blob: Blob, threadId?: string | null) => {
     const fd = new FormData();
     fd.append("audio", blob, "voice.webm");
-    return jsonReq<{ transcript: string; confidence?: number; message: ChatMessage | null; note?: string }>(
-      "/api/voice",
-      { method: "POST", body: fd }
-    );
+    const url = threadId
+      ? `/api/voice?thread_id=${encodeURIComponent(threadId)}`
+      : "/api/voice";
+    return jsonReq<{
+      transcript: string;
+      confidence?: number;
+      message: ChatMessage | null;
+      thread?: ChatThread;
+      note?: string;
+    }>(url, { method: "POST", body: fd });
   },
 
   uploadToBox: async (file: File) => {
@@ -64,7 +108,13 @@ export const api = {
   syncInbox: () => jsonReq<Record<string, unknown>>("/api/sync", { method: "POST" }),
   generateBriefing: () => jsonReq<{ briefing: BriefingItem }>("/api/briefing", { method: "POST" }),
   seedCleanDemo: () => jsonReq<Record<string, unknown>>("/api/demo/seed-clean", { method: "POST" }),
-  dropPoisonedDemo: () => jsonReq<Record<string, unknown>>("/api/demo/drop-poisoned", { method: "POST" }),
+  dropPoisonedDemo: (threadId?: string | null) =>
+    jsonReq<{ thread_id?: string }>(
+      threadId
+        ? `/api/demo/drop-poisoned?thread_id=${encodeURIComponent(threadId)}`
+        : "/api/demo/drop-poisoned",
+      { method: "POST" }
+    ),
 
   createCheckpoint: (comment: string) =>
     jsonReq<Record<string, unknown>>("/api/checkpoints", {
