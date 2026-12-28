@@ -120,10 +120,10 @@ export function Composer({
         }}
       />
 
-      {/* + Action Popover (anchored to bottom-left trigger, exit-only crispness) */}
+      {/* + Action Popover (anchored to bottom-left trigger, single-line crispness) */}
       {plusOpen && (
         <div
-          className="absolute bottom-[calc(100%+10px)] left-0 z-30 w-64 origin-bottom-left rounded-2xl bg-[var(--bg-surface)] p-1.5"
+          className="absolute bottom-[calc(100%+10px)] left-0 z-30 min-w-[236px] w-max max-w-[280px] origin-bottom-left rounded-2xl bg-[var(--bg-surface)] p-1.5"
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <button
@@ -133,10 +133,10 @@ export function Composer({
               setPlusOpen(false);
               fileInputRef.current?.click();
             }}
-            className="pressable hover-surface flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
+            className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
-            <Paperclip size={16} weight="bold" className="text-[var(--text-secondary)]" />
-            Upload file to Box
+            <Paperclip size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
+            Upload file
           </button>
 
           <button
@@ -146,9 +146,9 @@ export function Composer({
               setPlusOpen(false);
               onSyncBox();
             }}
-            className="pressable hover-surface flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
+            className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
-            <ArrowsClockwise size={16} weight="bold" className="text-[var(--text-secondary)]" />
+            <ArrowsClockwise size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
             Sync Box inbox
           </button>
 
@@ -159,13 +159,17 @@ export function Composer({
               setPlusOpen(false);
               onGenerateBriefing();
             }}
-            className="pressable hover-surface flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
+            className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
-            <Headphones size={16} weight="bold" className="text-[var(--text-secondary)]" />
+            <Headphones size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
             Record morning briefing
           </button>
 
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
+          <div className="my-1.5 border-t border-[var(--border-subtle)]" />
+
+          <p className="px-3 pb-1 pt-0.5 text-[11px] font-medium text-[var(--text-tertiary)]">
+            Try a demo
+          </p>
 
           <button
             type="button"
@@ -174,10 +178,10 @@ export function Composer({
               setPlusOpen(false);
               onSeedSample();
             }}
-            className="pressable hover-surface flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
-            <FileText size={16} weight="bold" className="text-[var(--text-secondary)]" />
-            Try sample Q4 receipts & lease
+            <FileText size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
+            Load sample files
           </button>
 
           <button
@@ -187,10 +191,10 @@ export function Composer({
               setPlusOpen(false);
               onTestSafety();
             }}
-            className="pressable hover-surface flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[var(--status-danger-text)] disabled:opacity-40"
+            className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
-            <ShieldWarning size={16} weight="bold" />
-            Test safety with a fake attack PDF
+            <ShieldWarning size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
+            Run security test
           </button>
         </div>
       )}

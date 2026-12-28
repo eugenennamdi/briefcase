@@ -32,19 +32,18 @@ export function ToolTrace({ tools }: { tools: ToolEntry[] }) {
 
   // Deduplicate identical consecutive descriptions (e.g. a retry)
   const steps = tools.map(describeTool).filter((v, i, arr) => i === 0 || arr[i - 1] !== v);
+  const summaryLabel = steps.length === 1 ? steps[0] : `${steps.length} steps completed`;
 
   return (
-    <div className="mb-2.5">
+    <div className="mb-2">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="pressable inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        className="pressable inline-flex items-center gap-1 rounded-md py-0.5 text-[12px] font-medium text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
       >
-        <span>
-          {steps.length} {steps.length === 1 ? "step" : "steps"} completed
-        </span>
+        <span>{summaryLabel}</span>
         <CaretDown
-          size={12}
+          size={11}
           weight="bold"
           className="transition-transform duration-200"
           style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)" }}
@@ -52,10 +51,10 @@ export function ToolTrace({ tools }: { tools: ToolEntry[] }) {
       </button>
 
       {open && (
-        <div className="enter-up mt-2 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
+        <div className="enter-up mt-1.5 space-y-1.5 border-l-2 border-[var(--border-subtle)] pl-3 py-0.5">
           {steps.map((label, idx) => (
             <div key={idx} className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-              <Check size={13} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
+              <Check size={12} weight="bold" className="shrink-0 text-[var(--text-tertiary)]" />
               <span>{label}</span>
             </div>
           ))}

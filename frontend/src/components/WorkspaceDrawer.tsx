@@ -558,9 +558,9 @@ export function WorkspaceDrawer({
                     onClose();
                     onTestSafety();
                   }}
-                  className="pressable mt-2.5 w-full rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--status-danger-text)] disabled:opacity-45"
+                  className="pressable hover-surface mt-2.5 w-full rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-45"
                 >
-                  Test defenses with a fake attack PDF
+                  Run security test
                 </button>
               </div>
 

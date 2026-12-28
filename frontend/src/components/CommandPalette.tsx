@@ -141,8 +141,8 @@ export function CommandPalette({
       {
         id: "test-safety",
         group: "Workspace & safety",
-        label: "Test defenses with a fake attack PDF",
-        hint: "Live demo",
+        label: "Run security test",
+        hint: "Simulated attack PDF",
         icon: "attack",
         run: onTestSafety,
       },
@@ -246,7 +246,7 @@ export function CommandPalette({
       case "safety":
         return <LockSimple size={16} weight="bold" className={cls} />;
       case "attack":
-        return <ShieldWarning size={16} weight="bold" className="shrink-0 text-[var(--status-danger-text)]" />;
+        return <ShieldWarning size={16} weight="bold" className={cls} />;
       case "snapshot":
         return <Camera size={16} weight="duotone" className={cls} />;
       case "files":

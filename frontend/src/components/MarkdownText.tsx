@@ -7,7 +7,7 @@ function renderCodeAndEmphasis(text: string) {
       return (
         <code
           key={i}
-          className="font-mono-num rounded bg-[var(--bg-subtle)] px-1 py-[1px] text-[13px] font-normal text-[var(--text-primary)]"
+          className="font-mono-num rounded-[5px] bg-[var(--bg-subtle)] px-[5px] py-[1px] text-[13.5px] font-normal text-[var(--text-primary)]"
         >
           {part.slice(1, -1)}
         </code>
@@ -38,9 +38,15 @@ function renderInline(text: string) {
   });
 }
 
+type Block =
+  | { type: "heading"; text: string }
+  | { type: "bullet"; text: string }
+  | { type: "numbered"; num: string; text: string }
+  | { type: "paragraph"; text: string };
+
 export function MarkdownText({ content }: { content: string }) {
   const lines = content.split("\n");
-  const blocks: Array<{ type: "heading" | "bullet" | "paragraph"; text: string }> = [];
+  const blocks: Block[] = [];
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -52,17 +58,23 @@ export function MarkdownText({ content }: { content: string }) {
       });
     } else if (/^[-*•]\s+/.test(line)) {
       blocks.push({ type: "bullet", text: line.replace(/^[-*•]\s+/, "") });
+    } else if (/^\d+\.\s+/.test(line)) {
+      const m = line.match(/^(\d+)\.\s+(.+)$/);
+      if (m) blocks.push({ type: "numbered", num: m[1], text: m[2] });
     } else {
       blocks.push({ type: "paragraph", text: line });
     }
   }
 
   return (
-    <div className="max-w-[65ch] space-y-2.5 text-[15px] leading-[1.62] text-[var(--text-primary)]">
+    <div className="space-y-3 text-[15px] leading-[1.65] text-[var(--text-primary)]">
       {blocks.map((b, idx) => {
         if (b.type === "heading") {
           return (
-            <h3 key={idx} className="pt-1 text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+            <h3
+              key={idx}
+              className="pt-1.5 text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
+            >
               {renderInline(b.text)}
             </h3>
           );
@@ -70,8 +82,18 @@ export function MarkdownText({ content }: { content: string }) {
         if (b.type === "bullet") {
           return (
             <div key={idx} className="flex items-start gap-2.5 pl-0.5">
-              <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]" />
-              <span className="text-pretty">{renderInline(b.text)}</span>
+              <span className="mt-[10px] h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--text-tertiary)]" />
+              <span className="text-pretty flex-1">{renderInline(b.text)}</span>
+            </div>
+          );
+        }
+        if (b.type === "numbered") {
+          return (
+            <div key={idx} className="flex items-start gap-2.5 pl-0.5">
+              <span className="font-mono-num mt-[2px] w-4 shrink-0 text-[13px] font-medium text-[var(--text-tertiary)]">
+                {b.num}.
+              </span>
+              <span className="text-pretty flex-1">{renderInline(b.text)}</span>
             </div>
           );
         }

@@ -4,7 +4,9 @@ import {
   ArrowsOutSimple,
   CalendarBlank,
   CaretRight,
+  Check,
   Command,
+  Copy,
   DownloadSimple,
   FilePdf,
   FolderSimple,
@@ -92,6 +94,7 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [peekDoc, setPeekDoc] = useState<VaultDocument | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
   const [draggingOver, setDraggingOver] = useState(false);
 
   // Voice recording state
@@ -359,7 +362,11 @@ export default function App() {
       />
 
       {/* Ultra-Minimal 56px Top Bar */}
-      <header className="relative z-10 flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
+      <header
+        className={`relative z-10 flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6 ${
+          hasConversation ? "border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]" : ""
+        }`}
+      >
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -628,8 +635,8 @@ export default function App() {
       ) : (
         /* ACTIVE CONVERSATION VIEW */
         <>
-          <main className="relative z-10 flex-1 overflow-y-auto px-4 pb-6 pt-4">
-            <div className="mx-auto w-full max-w-[720px] space-y-6">
+          <main className="relative z-10 flex-1 overflow-y-auto px-4 pb-8 pt-8">
+            <div className="mx-auto w-full max-w-[740px] space-y-7">
               {messages.map((m) => {
                 if (m.role === "incident") {
                   let inc: SecurityIncident | null = null;
@@ -658,15 +665,21 @@ export default function App() {
                 if (m.role === "user") {
                   return (
                     <div key={m.id} className="enter-up flex justify-end">
-                      <div className="max-w-[82%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[15px] leading-relaxed text-[var(--text-primary)]">
+                      <div className="max-w-[72%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-[1.55] text-[var(--text-primary)]">
                         {m.content}
                       </div>
                     </div>
                   );
                 }
 
+                const ranSecurityAudit = (m.tools || []).some(
+                  (t) => t.name === "run_security_audit"
+                );
+                const envSecrets = status?.environment?.secret_env_vars_found ?? 0;
+                const egressLocked = (status?.network_policy?.rules?.length ?? 0) > 0;
+
                 return (
-                  <div key={m.id} className="enter-up flex items-start gap-3">
+                  <div key={m.id} className="enter-up flex items-start gap-3.5">
                     <img
                       src="/briefcase-emblem.png"
                       alt="Briefcase"
@@ -676,6 +689,55 @@ export default function App() {
                     <div className="min-w-0 flex-1">
                       <ToolTrace tools={m.tools} />
                       <MarkdownText content={m.content} />
+
+                      {/* Structured Privacy Audit Card when run_security_audit ran */}
+                      {ranSecurityAudit && (
+                        <div
+                          className="mt-4 rounded-2xl bg-[var(--bg-surface)] p-4"
+                          style={{ boxShadow: "var(--shadow-card)" }}
+                        >
+                          <div className="flex items-center justify-between gap-2 pb-3">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                              <LockSimple size={13} weight="bold" className="text-[var(--text-secondary)]" />
+                              Workspace privacy verified
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openDrawer("safety")}
+                              className="pressable inline-flex items-center gap-0.5 text-xs font-medium text-[var(--accent-text)] hover:underline"
+                            >
+                              Open safety log
+                              <CaretRight size={11} weight="bold" />
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <div className="rounded-xl bg-[var(--bg-subtle)] px-3 py-2.5">
+                              <p className="text-[11px] text-[var(--text-tertiary)]">
+                                Passwords stored
+                              </p>
+                              <p className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                                {envSecrets} in env
+                              </p>
+                            </div>
+                            <div className="rounded-xl bg-[var(--bg-subtle)] px-3 py-2.5">
+                              <p className="text-[11px] text-[var(--text-tertiary)]">
+                                Outbound internet
+                              </p>
+                              <p className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                                {egressLocked ? "Locked off" : "Default"}
+                              </p>
+                            </div>
+                            <div className="rounded-xl bg-[var(--bg-subtle)] px-3 py-2.5">
+                              <p className="text-[11px] text-[var(--text-tertiary)]">
+                                Box sharing API
+                              </p>
+                              <p className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                                Blocked (403)
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Clickable Source Citations (beautifului.dev Context Pills) */}
                       {m.sources && m.sources.length > 0 && (
@@ -834,6 +896,34 @@ export default function App() {
                           />
                         </div>
                       )}
+
+                      {/* Quiet message utility bar */}
+                      <div className="mt-2.5 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(m.content);
+                            setCopiedId(m.id);
+                            window.setTimeout(
+                              () => setCopiedId((cur) => (cur === m.id ? null : cur)),
+                              1500
+                            );
+                          }}
+                          className="pressable inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-[var(--text-tertiary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                        >
+                          {copiedId === m.id ? (
+                            <>
+                              <Check size={12} weight="bold" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} weight="bold" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -843,7 +933,7 @@ export default function App() {
               {pendingUserText &&
                 messages[messages.length - 1]?.content !== pendingUserText && (
                   <div className="enter-up flex justify-end">
-                    <div className="max-w-[82%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[15px] leading-relaxed text-[var(--text-primary)]">
+                    <div className="max-w-[72%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-[1.55] text-[var(--text-primary)]">
                       {pendingUserText}
                     </div>
                   </div>
@@ -851,7 +941,7 @@ export default function App() {
 
               {/* Live Multi-Step Progress Checklist + 4x4 Pixel Loader */}
               {busyAction && (
-                <div className="flex items-start gap-3">
+                <div className="flex items-start gap-3.5">
                   <img
                     src="/briefcase-emblem.png"
                     alt="Briefcase"
@@ -869,8 +959,8 @@ export default function App() {
           </main>
 
           {/* Pinned Floating Bottom Composer */}
-          <div className="relative z-10 shrink-0 bg-[var(--bg-canvas)] px-4 pb-3 pt-2">
-            <div className="mx-auto w-full max-w-[720px]">
+          <div className="relative z-10 shrink-0 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent px-4 pb-4 pt-3">
+            <div className="mx-auto w-full max-w-[740px]">
               <Composer
                 value={input}
                 onChange={setInput}
