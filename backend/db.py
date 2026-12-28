@@ -296,6 +296,21 @@ def list_documents(trust_status: str | None = None) -> list[dict[str, Any]]:
     return [_row_to_doc(r) for r in rows]
 
 
+def get_document(doc_id: int) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    return _row_to_doc(row) if row else None
+
+
+def delete_document_by_box_id(box_file_id: str) -> dict[str, Any] | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM documents WHERE box_file_id = ?", (box_file_id,)).fetchone()
+        if not row:
+            return None
+        conn.execute("DELETE FROM documents WHERE box_file_id = ?", (box_file_id,))
+    return _row_to_doc(row)
+
+
 def record_security_incident(
     *,
     filename: str,

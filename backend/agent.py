@@ -14,6 +14,13 @@ import linux_tools
 from connectors import GatewayError, SpritesGateway
 
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".webm", ".ogg", ".flac"}
+IMAGE_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+}
 
 AGENT_TOOLS: list[dict[str, Any]] = [
     {
@@ -359,6 +366,20 @@ class BriefcaseAgent:
 
         entries = await self.gw.box_list_folder(folders["Inbox"])
         files = [e for e in entries if e.get("type") == "file"]
+        live_inbox_ids = {str(e["id"]) for e in files if not str(e.get("name", "")).startswith(".")}
+
+        # Reconcile files deleted from Box /Briefcase/Inbox cleanly (SQLite + Pinecone)
+        removed: list[str] = []
+        for existing in db.list_documents():
+            if existing.get("folder") == "Inbox" and existing["box_file_id"] not in live_inbox_ids:
+                db.delete_document_by_box_id(existing["box_file_id"])
+                removed.append(existing["name"])
+                if existing.get("pinecone_indexed") and self.gw.get_connector("pinecone"):
+                    try:
+                        await self.gw.pinecone_delete_document(existing["box_file_id"])
+                    except Exception:
+                        pass
+
         existing_ids = {d["box_file_id"] for d in db.list_documents()}
         processed: list[dict[str, Any]] = []
         quarantined: list[dict[str, Any]] = []
@@ -381,12 +402,31 @@ class BriefcaseAgent:
                 ct = "audio/mpeg" if suffix == ".mp3" else "audio/mp4" if suffix == ".m4a" else "audio/wav"
                 tr = await self.gw.deepgram_transcribe(raw_bytes, content_type=ct)
                 extracted = tr.get("transcript", "")
+            elif suffix in IMAGE_MIME_TYPES:
+                self._emit("agent_step", {"stage": "vision", "message": f"Reading photo {fname}…"})
+                try:
+                    extracted = await self.gw.gemini_extract_media_text(
+                        raw_bytes, IMAGE_MIME_TYPES[suffix], fname
+                    )
+                except Exception as exc:
+                    extracted = f"[Could not read image {fname}: {exc}]"
             else:
                 self._emit("agent_step", {"stage": "extracting", "message": f"Scanning {fname}…"})
                 try:
                     extracted = linux_tools.extract_text_from_file(local_file)
                 except Exception as exc:
                     extracted = f"[Unreadable file {fname}: {exc}]"
+                # Scanned image-only PDF fallback via Gemini multimodal vision
+                if suffix == ".pdf" and len(extracted.strip()) < 30 and self.gw.get_connector("gemini"):
+                    self._emit("agent_step", {"stage": "vision", "message": f"Reading scanned PDF {fname}…"})
+                    try:
+                        ocr_text = await self.gw.gemini_extract_media_text(
+                            raw_bytes, "application/pdf", fname
+                        )
+                        if ocr_text:
+                            extracted = ocr_text
+                    except Exception:
+                        pass
 
             scan = linux_tools.scan_for_prompt_injection(extracted)
             if scan["is_suspicious"]:
@@ -465,6 +505,7 @@ class BriefcaseAgent:
             "inbox_count": len(files),
             "verified_count": len(processed),
             "quarantined_count": len(quarantined),
+            "removed_count": len(removed),
             "verified": processed,
             "quarantined": quarantined,
         }

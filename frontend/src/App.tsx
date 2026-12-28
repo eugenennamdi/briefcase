@@ -117,6 +117,7 @@ export default function App() {
   const discardRecordingRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const globalUploadRef = useRef<HTMLInputElement>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
 
   // Instant light/dark switch with zero smeared transitions (interfaces.dev)
@@ -245,6 +246,9 @@ export default function App() {
       await refreshAll();
       return true;
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return false;
+      }
       const raw = err instanceof Error ? err.message : String(err);
       if (raw.includes("503") || raw.includes("UNAVAILABLE") || raw.includes("high demand")) {
         setErrorNotice("The AI provider is briefly busy. Please try sending again.");
@@ -253,6 +257,7 @@ export default function App() {
       }
       return false;
     } finally {
+      chatAbortRef.current = null;
       setBusyAction(null);
       setLiveStage("");
       setLiveSteps([]);
@@ -280,13 +285,29 @@ export default function App() {
     void refreshAll(threadId);
   };
 
+  const stopBusyAction = () => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setBusyAction(null);
+    setLiveStage("");
+    setLiveSteps([]);
+    setPendingUserText(null);
+  };
+
   const handleSendText = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || busyAction) return;
     setInput("");
     setPendingUserText(text);
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
     const ok = await runAction("chat", "Thinking through your files…", async () => {
-      const res = await api.sendChat(text, speakReplies, activeThreadIdRef.current);
+      const res = await api.sendChat(
+        text,
+        speakReplies,
+        activeThreadIdRef.current,
+        controller.signal
+      );
       if (res.thread?.id) {
         activeThreadIdRef.current = res.thread.id;
         setActiveThreadId(res.thread.id);
@@ -298,7 +319,7 @@ export default function App() {
         setAutoPlayMessageId(res.message.id);
       }
     });
-    if (!ok) {
+    if (!ok && !controller.signal.aborted) {
       setInput(text);
     }
   };
@@ -404,6 +425,7 @@ export default function App() {
       <input
         ref={globalUploadRef}
         type="file"
+        accept=".pdf,.docx,.txt,.md,.csv,.json,image/*,audio/*"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -547,6 +569,7 @@ export default function App() {
                 value={input}
                 onChange={setInput}
                 onSend={() => void handleSendText()}
+                onStop={stopBusyAction}
                 busy={busyAction !== null}
                 recording={recording}
                 recordingSec={recordingSec}
@@ -1040,6 +1063,7 @@ export default function App() {
                 value={input}
                 onChange={setInput}
                 onSend={() => void handleSendText()}
+                onStop={stopBusyAction}
                 busy={busyAction !== null}
                 recording={recording}
                 recordingSec={recordingSec}
@@ -1221,6 +1245,10 @@ export default function App() {
         }}
         onDeleteMemory={(id) => {
           void api.deleteMemory(id).then(() => refreshAll());
+        }}
+        onBackupMemories={async () => {
+          await api.backupMemories();
+          await refreshAll();
         }}
         onSelectThread={selectThread}
         onNewChat={startNewChat}

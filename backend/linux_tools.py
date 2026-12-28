@@ -12,6 +12,8 @@ import socket
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +122,21 @@ def extract_text_from_file(path: Path) -> str:
                 return proc.stdout.strip()
         reader = PdfReader(str(path))
         return "\n\n".join((page.extract_text() or "") for page in reader.pages).strip()
+
+    if suffix == ".docx":
+        try:
+            with zipfile.ZipFile(path) as zf:
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            paragraphs: list[str] = []
+            for para in root.iter(f"{ns}p"):
+                runs = [t.text for t in para.iter(f"{ns}t") if t.text]
+                if runs:
+                    paragraphs.append("".join(runs).strip())
+            return "\n".join(p for p in paragraphs if p)
+        except Exception:
+            return ""
 
     if suffix in (".txt", ".md", ".csv", ".json", ".log", ".py", ".yaml", ".yml"):
         return path.read_text(encoding="utf-8", errors="replace")

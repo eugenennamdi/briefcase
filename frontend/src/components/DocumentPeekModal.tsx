@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { ChatCircleText, FilePdf, Warning, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, ChatCircleText, FilePdf, Warning, X } from "@phosphor-icons/react";
 import type { VaultDocument } from "../types";
 
 interface DocumentPeekModalProps {
@@ -399,25 +399,36 @@ export function DocumentPeekModal({
         </div>
 
         {/* Footer */}
-        <div className="safe-pb flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-4 pt-3 sm:px-5 sm:py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="pressable hover-surface h-9 rounded-full border border-[var(--border-strong)] px-4 text-xs font-medium text-[var(--text-primary)] sm:h-auto sm:px-3.5 sm:py-1.5"
+        <div className="safe-pb flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 pt-3 sm:px-5 sm:py-3">
+          <a
+            href={`/api/documents/${doc.id}/file`}
+            target="_blank"
+            rel="noreferrer"
+            className="pressable inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            Close
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onAskAboutFile(doc);
-            }}
-            className="pressable inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-solid)] px-4 text-xs font-medium text-white hover:bg-[var(--accent-hover)] sm:h-auto sm:px-3.5 sm:py-1.5"
-          >
-            <ChatCircleText size={14} weight="fill" />
-            Ask about this file
-          </button>
+            Open original
+            <ArrowSquareOut size={13} weight="bold" />
+          </a>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="pressable hover-surface h-9 rounded-full border border-[var(--border-strong)] px-4 text-xs font-medium text-[var(--text-primary)] sm:h-auto sm:px-3.5 sm:py-1.5"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onAskAboutFile(doc);
+              }}
+              className="pressable inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-solid)] px-4 text-xs font-medium text-white hover:bg-[var(--accent-hover)] sm:h-auto sm:px-3.5 sm:py-1.5"
+            >
+              <ChatCircleText size={14} weight="fill" />
+              Ask about this file
+            </button>
+          </div>
         </div>
       </div>
     </div>

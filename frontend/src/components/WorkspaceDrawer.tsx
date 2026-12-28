@@ -56,6 +56,7 @@ interface WorkspaceDrawerProps {
   onAddMemory: (content: string, kind: "fact" | "reminder", dueDate: string) => Promise<void>;
   onToggleMemory: (mem: MemoryItem) => void;
   onDeleteMemory: (id: number) => void;
+  onBackupMemories: () => Promise<void>;
   onSelectThread: (threadId: string) => void;
   onNewChat: () => void;
   onDeleteThread: (threadId: string) => void;
@@ -158,6 +159,7 @@ export function WorkspaceDrawer({
   onAddMemory,
   onToggleMemory,
   onDeleteMemory,
+  onBackupMemories,
   onSelectThread,
   onNewChat,
   onDeleteThread,
@@ -171,6 +173,7 @@ export function WorkspaceDrawer({
   const [memText, setMemText] = useState("");
   const [memDue, setMemDue] = useState("");
   const [savingMem, setSavingMem] = useState(false);
+  const [backedUp, setBackedUp] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -639,9 +642,24 @@ export function WorkspaceDrawer({
                   <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                     Saved facts
                   </h3>
-                  <span className="text-[11.5px] text-[var(--text-tertiary)]">
-                    Cross-chat memory
-                  </span>
+                  {conns?.has_box && memories.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onBackupMemories().then(() => {
+                          setBackedUp(true);
+                          window.setTimeout(() => setBackedUp(false), 2000);
+                        });
+                      }}
+                      className="pressable text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      {backedUp ? "Backed up to Box" : "Back up to Box"}
+                    </button>
+                  ) : (
+                    <span className="text-[11.5px] text-[var(--text-tertiary)]">
+                      Cross-chat memory
+                    </span>
+                  )}
                 </div>
 
                 {facts.length === 0 ? (
@@ -1112,6 +1130,7 @@ export function WorkspaceDrawer({
             <input
               ref={uploadRef}
               type="file"
+              accept=".pdf,.docx,.txt,.md,.csv,.json,image/*,audio/*"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];

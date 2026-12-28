@@ -98,6 +98,49 @@ print(f'TOTAL={sum(vals):.2f}')
     assert len(db.list_memories(status="active")) == 1
     assert db.delete_memory(m1["id"]) is not None
 
+    # Verify stdlib .docx extraction & document deletion reconciliation
+    import zipfile
+    docx_path = tmp_dir / "sample_contract.docx"
+    with zipfile.ZipFile(docx_path, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Consulting Agreement — Retainer $3,200/month</w:t></w:r></w:p></w:body>"
+            "</w:document>",
+        )
+    docx_txt = linux_tools.extract_text_from_file(docx_path)
+    assert "Retainer $3,200/month" in docx_txt, f"Unexpected docx text: {docx_txt}"
+
+    doc = db.upsert_document(
+        box_file_id="box-temp-99",
+        name="sample_contract.docx",
+        folder="Inbox",
+        category="legal",
+        trust_status="verified",
+        summary="Test contract",
+        extracted_text=docx_txt,
+        metadata={},
+        pinecone_indexed=False,
+    )
+    assert db.get_document(doc["id"]) is not None
+    assert db.delete_document_by_box_id("box-temp-99") is not None
+    assert db.get_document(doc["id"]) is None
+
+    # Verify per-IP sliding-window rate limiter blocks excess public calls but spares localhost
+    from fastapi import HTTPException
+    import server
+    rl = server.RateLimiter()
+    rl.check("127.0.0.1", "chat", limit=1, window_sec=60)
+    rl.check("127.0.0.1", "chat", limit=1, window_sec=60)  # localhost never throttled
+    rl.check("203.0.113.10", "chat", limit=2, window_sec=60)
+    rl.check("203.0.113.10", "chat", limit=2, window_sec=60)
+    blocked_429 = False
+    try:
+        rl.check("203.0.113.10", "chat", limit=2, window_sec=60)
+    except HTTPException as exc:
+        blocked_429 = exc.status_code == 429
+    assert blocked_429, "Rate limiter failed to raise 429 on excess public IP traffic"
+
     print("ALL SMOKE CHECKS PASSED!")
 
 

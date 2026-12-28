@@ -20,6 +20,7 @@ interface ComposerProps {
   value: string;
   onChange: (v: string) => void;
   onSend: () => void;
+  onStop?: () => void;
   busy: boolean;
   recording: boolean;
   recordingSec: number;
@@ -41,6 +42,7 @@ export function Composer({
   value,
   onChange,
   onSend,
+  onStop,
   busy,
   recording,
   recordingSec,
@@ -110,6 +112,7 @@ export function Composer({
       <input
         ref={fileInputRef}
         type="file"
+        accept=".pdf,.docx,.txt,.md,.csv,.json,image/*,audio/*"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -136,7 +139,7 @@ export function Composer({
             className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
             <Paperclip size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
-            Upload file
+            Upload file or photo
           </button>
 
           <button
@@ -352,18 +355,29 @@ export function Composer({
             </div>
 
             {!recording && (
-              <button
-                type="button"
-                disabled={!canSend}
-                onClick={onSend}
-                aria-label="Send message"
-                className="pressable flex h-9 w-9 items-center justify-center rounded-full text-white disabled:cursor-not-allowed sm:h-8 sm:w-8"
-                style={{
-                  backgroundColor: canSend ? "var(--accent-solid)" : "var(--accent-disabled)",
-                }}
-              >
-                <ArrowUp size={15} weight="bold" />
-              </button>
+              busy && onStop ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  aria-label="Stop response"
+                  className="pressable flex h-9 w-9 items-center justify-center rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] sm:h-8 sm:w-8"
+                >
+                  <Stop size={13} weight="fill" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={onSend}
+                  aria-label="Send message"
+                  className="pressable flex h-9 w-9 items-center justify-center rounded-full text-white disabled:cursor-not-allowed sm:h-8 sm:w-8"
+                  style={{
+                    backgroundColor: canSend ? "var(--accent-solid)" : "var(--accent-disabled)",
+                  }}
+                >
+                  <ArrowUp size={15} weight="bold" />
+                </button>
+              )
             )}
           </div>
         </div>

@@ -8,6 +8,7 @@ No API keys or OAuth tokens ever live inside the Sprite.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import shutil
@@ -636,6 +637,73 @@ class SpritesGateway:
             },
             json_body={"ids": [vec_id], "namespace": PINECONE_MEMORY_NAMESPACE},
         )
+
+    async def pinecone_delete_document(self, doc_id: str, max_chunks: int = 24) -> None:
+        """Delete all indexed chunk vectors for a document removed from Box."""
+        if not doc_id:
+            return
+        data_prefix = db.get_kv("pinecone_data_prefix", f"/indexes/{PINECONE_INDEX}")
+        chunk_ids = [f"{doc_id}::chunk-{i}" for i in range(max_chunks)]
+        await self.request(
+            self._pinecone(),
+            "POST",
+            f"{data_prefix}/vectors/delete",
+            headers={
+                "Content-Type": "application/json",
+                "X-Pinecone-API-Version": "2025-04",
+            },
+            json_body={"ids": chunk_ids, "namespace": PINECONE_NAMESPACE},
+        )
+
+    async def gemini_extract_media_text(
+        self, raw_bytes: bytes, mime_type: str, filename: str
+    ) -> str:
+        """Use Gemini Vision via the zero-secret Sprites Gateway to transcribe receipt photos & scanned PDFs."""
+        conn = self.get_connector("gemini")
+        if not conn or not raw_bytes:
+            return ""
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        prompt = (
+            f"Transcribe ALL readable text from this file ({filename}) faithfully in clean structured plain text. "
+            "Include vendor/merchant name, dates, invoice/receipt numbers, itemized amounts, total charged, "
+            "and any fine print or footer text verbatim. Do not invent anything not visible."
+        )
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt},
+                        {"inlineData": {"mimeType": mime_type, "data": b64}},
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0.0},
+        }
+        primary = os.environ.get("BRIEFCASE_LLM_MODEL", "gemini-2.5-flash")
+        for m in (primary, "gemini-2.5-flash-lite"):
+            try:
+                resp = await self.request(
+                    conn,
+                    "POST",
+                    f"/v1beta/models/{m}:generateContent",
+                    json_body=payload,
+                    timeout=90.0,
+                )
+                parts = (
+                    resp.json()
+                    .get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [])
+                )
+                text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                if text:
+                    return text
+            except GatewayError as err:
+                if err.status_code in (429, 500, 502, 503, 504):
+                    continue
+                raise
+        return ""
 
     # ------------------------------------------------------------------
     # LLM Connector (OpenRouter Managed/BYOK, Gemini, OpenAI, or Anthropic)

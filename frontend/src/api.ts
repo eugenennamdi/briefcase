@@ -63,6 +63,8 @@ export const api = {
     }),
   deleteMemory: (memoryId: number) =>
     jsonReq<{ ok: boolean }>(`/api/memories/${memoryId}`, { method: "DELETE" }),
+  backupMemories: () =>
+    jsonReq<{ ok: boolean; count: number }>("/api/memories/backup", { method: "POST" }),
 
   getChat: (threadId?: string | null) =>
     jsonReq<{ messages: ChatMessage[]; thread_id: string }>(
@@ -74,11 +76,12 @@ export const api = {
       { method: "POST" }
     ),
 
-  sendChat: (message: string, speak = false, threadId?: string | null) =>
+  sendChat: (message: string, speak = false, threadId?: string | null, signal?: AbortSignal) =>
     jsonReq<{ message: ChatMessage; thread?: ChatThread }>("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message, speak, thread_id: threadId || undefined }),
+      signal,
     }),
 
   sendVoice: async (blob: Blob, threadId?: string | null) => {
