@@ -221,7 +221,7 @@ export function WorkspaceDrawer({
                                 {doc.name}
                               </p>
                               <p className="mt-0.5 text-[11px] capitalize text-[var(--text-tertiary)]">
-                                {doc.category} · Searchable
+                                {doc.category}
                               </p>
                             </div>
                           </div>

@@ -80,7 +80,7 @@ export function CommandPalette({
         id: "q4-chart",
         group: "Actions",
         label: "Total Q4 spending & build chart + CSV",
-        hint: "Python + Box",
+        hint: "Chart & CSV",
         icon: "chart",
         run: () =>
           onRunPrompt(
@@ -91,7 +91,7 @@ export function CommandPalette({
         id: "morning-brief",
         group: "Actions",
         label: "Record today’s morning audio briefing",
-        hint: "Deepgram TTS",
+        hint: "Audio summary",
         icon: "briefing",
         run: onGenerateBriefing,
       },

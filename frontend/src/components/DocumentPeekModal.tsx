@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { ChatCircleText, FilePdf, Warning, X } from "@phosphor-icons/react";
 import type { VaultDocument } from "../types";
 
@@ -6,6 +6,182 @@ interface DocumentPeekModalProps {
   document: VaultDocument | null;
   onClose: () => void;
   onAskAboutFile: (doc: VaultDocument) => void;
+}
+
+type DocBlock =
+  | { kind: "title"; text: string }
+  | { kind: "meta"; items: Array<{ label: string; value: string }> }
+  | { kind: "clause"; num: string; heading?: string; body: string }
+  | { kind: "line_items"; items: Array<{ label: string; amount: string; isTotal?: boolean }> }
+  | { kind: "note"; label: string; body: string }
+  | { kind: "bullet"; text: string }
+  | { kind: "paragraph"; text: string };
+
+const ACRONYMS = new Set([
+  "AI",
+  "ID",
+  "LLC",
+  "PDF",
+  "Q1",
+  "Q2",
+  "Q3",
+  "Q4",
+  "SF",
+  "SFO",
+  "JFK",
+  "US",
+  "USA",
+  "UTC",
+  "USD",
+  "4B",
+]);
+
+function formatHeadingCase(text: string): string {
+  const cleaned = text.replace(/\s+[—–-]\s+/g, " · ").trim();
+  const letters = cleaned.replace(/[^A-Za-z]/g, "");
+  const isAllCaps = letters.length > 3 && letters === letters.toUpperCase();
+  if (!isAllCaps) return cleaned;
+
+  return cleaned
+    .split(/(\s+)/)
+    .map((tok) => {
+      if (!tok.trim() || tok === "·" || tok === "&") return tok;
+      const core = tok.replace(/^[(["']+|[,.;:)\]"']+$/g, "");
+      if (ACRONYMS.has(core.toUpperCase()) || /^\d+[A-Za-z]$/.test(core)) {
+        return tok.toUpperCase();
+      }
+      return tok.replace(/[A-Za-z]+/, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
+    })
+    .join("");
+}
+
+function parseDocumentText(raw: string): DocBlock[] {
+  const normalized = raw
+    .replace(/\r\n/g, "\n")
+    // Unwrap PDF soft line breaks where continuation lines are indented
+    .replace(/\n[ \t]+(?!(?:\d+\.\s|[-*•]\s))/g, " ")
+    .replace(/->/g, "→")
+    .trim();
+
+  if (!normalized) return [];
+
+  const rawLines = normalized
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && l !== "---");
+
+  const blocks: DocBlock[] = [];
+  let pendingMeta: Array<{ label: string; value: string }> = [];
+  let pendingItems: Array<{ label: string; amount: string; isTotal?: boolean }> = [];
+
+  const flushMeta = () => {
+    if (pendingMeta.length > 0) {
+      blocks.push({ kind: "meta", items: pendingMeta });
+      pendingMeta = [];
+    }
+  };
+
+  const flushItems = () => {
+    if (pendingItems.length > 0) {
+      blocks.push({ kind: "line_items", items: pendingItems });
+      pendingItems = [];
+    }
+  };
+
+  rawLines.forEach((line, idx) => {
+    // 1. Document title (first short non-key-value line)
+    if (idx === 0 && line.length <= 84 && !line.includes(":") && !line.includes("|") && !/^\d+\./.test(line)) {
+      blocks.push({ kind: "title", text: formatHeadingCase(line) });
+      return;
+    }
+
+    // 2. Pipe-delimited metadata row (e.g., "Effective Date: ... | Landlord: ...")
+    if (line.includes("|") && line.includes(":")) {
+      flushItems();
+      const parts = line
+        .split("|")
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const parsed = parts
+        .map((p) => {
+          const m = p.match(/^([^:]{2,36}):\s*(.+)$/);
+          return m ? { label: m[1].trim(), value: m[2].trim() } : null;
+        })
+        .filter((x): x is { label: string; value: string } => x !== null);
+      if (parsed.length === parts.length && parsed.length > 0) {
+        pendingMeta.push(...parsed);
+        return;
+      }
+    }
+
+    // 3. Monetary line item or total (e.g., "Base Fare: $412.00", "TOTAL CHARGED: $524.50")
+    const moneyMatch = line.match(/^([^:]{2,56}):\s*(\$[\d,]+(?:\.\d{2})?)$/);
+    if (moneyMatch) {
+      flushMeta();
+      const rawLabel = moneyMatch[1].trim();
+      const isTotal = /^(total|amount due|balance|grand total|subtotal)/i.test(rawLabel);
+      pendingItems.push({
+        label: isTotal ? formatHeadingCase(rawLabel) : rawLabel,
+        amount: moneyMatch[2].trim(),
+        isTotal,
+      });
+      return;
+    }
+
+    // 4. Numbered clause (e.g., "1. Monthly Rent: Current rent...")
+    const clauseMatch = line.match(/^(\d+)\.\s+(.+)$/);
+    if (clauseMatch) {
+      flushMeta();
+      flushItems();
+      const rest = clauseMatch[2].trim();
+      const headMatch = rest.match(/^([^:]{2,64}):\s*(.+)$/);
+      if (headMatch) {
+        blocks.push({
+          kind: "clause",
+          num: clauseMatch[1],
+          heading: formatHeadingCase(headMatch[1].trim()),
+          body: headMatch[2].trim(),
+        });
+      } else {
+        blocks.push({ kind: "clause", num: clauseMatch[1], body: rest });
+      }
+      return;
+    }
+
+    // 5. Notes footer
+    const noteMatch = line.match(/^(Notes?):\s*(.+)$/i);
+    if (noteMatch) {
+      flushMeta();
+      flushItems();
+      blocks.push({ kind: "note", label: "Notes", body: noteMatch[2].trim() });
+      return;
+    }
+
+    // 6. Single metadata key:value line (Category, Route, Tracking, Status, etc.)
+    const kvMatch = line.match(/^(Category|Route|Tracking|Status|Date|Receipt ID|Invoice #|Folio #|Payment Method|Landlord|Effective Date):\s*(.+)$/i);
+    if (kvMatch) {
+      flushItems();
+      pendingMeta.push({ label: kvMatch[1].trim(), value: kvMatch[2].trim() });
+      return;
+    }
+
+    // 7. Bullet item
+    if (/^[-*•]\s+/.test(line)) {
+      flushMeta();
+      flushItems();
+      blocks.push({ kind: "bullet", text: line.replace(/^[-*•]\s+/, "") });
+      return;
+    }
+
+    // 8. Standard prose paragraph
+    flushMeta();
+    flushItems();
+    blocks.push({ kind: "paragraph", text: line });
+  });
+
+  flushMeta();
+  flushItems();
+  return blocks;
 }
 
 /** Apple Quick-Look sheet for inspecting any cited Box document in 1 click. */
@@ -23,6 +199,11 @@ export function DocumentPeekModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [doc, onClose]);
 
+  const blocks = useMemo(
+    () => (doc?.extracted_text ? parseDocumentText(doc.extracted_text) : []),
+    [doc?.extracted_text]
+  );
+
   if (!doc) return null;
 
   return (
@@ -31,24 +212,25 @@ export function DocumentPeekModal({
       onClick={onClose}
     >
       <div
-        className="enter-up flex max-h-[84vh] w-full max-w-[600px] flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)]"
+        className="enter-up flex max-h-[85vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)]"
         style={{ boxShadow: "var(--shadow-drawer)" }}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
           <div className="flex min-w-0 items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-solid)]">
               <FilePdf size={19} weight="duotone" />
             </div>
             <div className="min-w-0">
-              <h3 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+              <h3 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                 {doc.name}
               </h3>
-              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]">
                 <span className="capitalize">{doc.category}</span>
                 {typeof doc.metadata?.amount_usd === "number" && (
                   <>
-                    <span>·</span>
+                    <span className="text-[var(--text-tertiary)]">·</span>
                     <span className="font-mono-num font-medium text-[var(--text-primary)]">
                       $
                       {doc.metadata.amount_usd.toLocaleString("en-US", {
@@ -56,12 +238,6 @@ export function DocumentPeekModal({
                         maximumFractionDigits: 2,
                       })}
                     </span>
-                  </>
-                )}
-                {doc.pinecone_indexed && (
-                  <>
-                    <span>·</span>
-                    <span className="text-[var(--text-secondary)]">Indexed in Pinecone</span>
                   </>
                 )}
               </div>
@@ -78,26 +254,151 @@ export function DocumentPeekModal({
           </button>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
-          <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">{doc.summary}</p>
+        {/* Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <p className="text-pretty text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+            {doc.summary}
+          </p>
 
           {doc.metadata?.key_warning && (
-            <div className="flex items-start gap-2 rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] px-3 py-2.5 text-xs text-[var(--status-warn-text)]">
+            <div className="flex items-start gap-2.5 rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[var(--status-warn-text)]">
               <Warning size={15} weight="fill" className="mt-0.5 shrink-0" />
               <span>{doc.metadata.key_warning}</span>
             </div>
           )}
 
-          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4">
-            <p className="mb-2 text-[11px] font-medium text-[var(--text-tertiary)]">
-              Extracted text
-            </p>
-            <pre className="font-mono-num whitespace-pre-wrap text-[12px] leading-relaxed text-[var(--text-primary)]">
-              {(doc.extracted_text || "No text extracted.").replace(/\n[ \t]+(?=[a-z(])/g, " ")}
-            </pre>
+          {/* Formatted Document Sheet */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-5">
+            {blocks.length === 0 ? (
+              <p className="text-[13px] text-[var(--text-tertiary)]">
+                No readable text found in this document.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {blocks.map((block, i) => {
+                  if (block.kind === "title") {
+                    return (
+                      <h4
+                        key={i}
+                        className="border-b border-[var(--border-subtle)] pb-3 text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
+                      >
+                        {block.text}
+                      </h4>
+                    );
+                  }
+
+                  if (block.kind === "meta") {
+                    return (
+                      <dl
+                        key={i}
+                        className="grid grid-cols-1 gap-x-6 gap-y-2.5 border-b border-[var(--border-subtle)] pb-4 sm:grid-cols-2"
+                      >
+                        {block.items.map((item, j) => (
+                          <div key={j} className="min-w-0">
+                            <dt className="text-[11px] font-medium text-[var(--text-tertiary)]">
+                              {item.label}
+                            </dt>
+                            <dd className="mt-0.5 text-[13px] font-medium text-[var(--text-primary)]">
+                              {item.value}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    );
+                  }
+
+                  if (block.kind === "clause") {
+                    return (
+                      <div key={i} className="flex items-start gap-3">
+                        <span className="font-mono-num mt-[2px] w-4 shrink-0 text-[12px] font-medium text-[var(--text-tertiary)]">
+                          {block.num}.
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          {block.heading && (
+                            <p className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                              {block.heading}
+                            </p>
+                          )}
+                          <p
+                            className={`text-pretty text-[13.5px] leading-[1.6] text-[var(--text-secondary)] ${
+                              block.heading ? "mt-0.5" : ""
+                            }`}
+                          >
+                            {block.body}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (block.kind === "line_items") {
+                    return (
+                      <div key={i}>
+                        {block.items.map((item, j) => (
+                          <div
+                            key={j}
+                            className={`flex items-baseline justify-between gap-4 ${
+                              item.isTotal
+                                ? "mt-1 border-t border-[var(--border-strong)] pt-3 text-[13.5px] font-semibold text-[var(--text-primary)]"
+                                : `py-2 text-[13px] text-[var(--text-secondary)] ${
+                                    j === 0 ? "pt-0" : "border-t border-[var(--border-subtle)]"
+                                  }`
+                            }`}
+                          >
+                            <span>{item.label}</span>
+                            <span
+                              className={`font-mono-num shrink-0 ${
+                                item.isTotal
+                                  ? "text-[14px] font-semibold text-[var(--text-primary)]"
+                                  : "font-medium text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {item.amount}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  }
+
+                  if (block.kind === "note") {
+                    return (
+                      <div
+                        key={i}
+                        className="border-t border-[var(--border-subtle)] pt-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+                      >
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {block.label}:{" "}
+                        </span>
+                        {block.body}
+                      </div>
+                    );
+                  }
+
+                  if (block.kind === "bullet") {
+                    return (
+                      <div key={i} className="flex items-start gap-2.5 text-[13.5px] leading-[1.6] text-[var(--text-secondary)]">
+                        <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--text-tertiary)]" />
+                        <span className="text-pretty">{block.text}</span>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <p
+                      key={i}
+                      className="text-pretty text-[13.5px] leading-[1.6] text-[var(--text-secondary)]"
+                    >
+                      {block.text}
+                    </p>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
+        {/* Footer */}
         <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
           <button
             type="button"
