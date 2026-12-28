@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowCounterClockwise,
   ArrowsClockwise,
-  Camera,
   ChartBar,
   Check,
   DownloadSimple,
@@ -18,6 +16,7 @@ import { AudioBar } from "./AudioBar";
 import type {
   ArtifactItem,
   BriefingItem,
+  CheckpointItem,
   GatewayEvent,
   SecurityIncident,
   SecurityProbeResult,
@@ -51,6 +50,75 @@ interface WorkspaceDrawerProps {
   onPeekDocument: (doc: VaultDocument) => void;
 }
 
+function formatTimestamp(raw?: string | number): string {
+  if (!raw) return "";
+  const num = typeof raw === "number" ? raw : Number(raw);
+  const d = Number.isFinite(num)
+    ? new Date(num > 1e12 ? num : num * 1000)
+    : new Date(String(raw));
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function describeCheckpoint(cp: CheckpointItem): { title: string; meta: string } {
+  const comment = (cp.comment || "").trim();
+  const timeStr = formatTimestamp(cp.created_at ?? cp.create_time);
+  const shortId = cp.id.startsWith("pre-ingest-") ? "auto" : cp.id;
+
+  let title = "Workspace snapshot";
+  if (cp.id.startsWith("pre-ingest-") || comment.startsWith("pre-ingest-")) {
+    title = "Before file sync";
+  } else if (comment.startsWith("snapshot-")) {
+    title = "Manual snapshot";
+  } else if (comment.includes("baseline")) {
+    title = "Initial setup";
+  } else if (/^v\d+$/.test(cp.id)) {
+    title = `Snapshot ${cp.id}`;
+  }
+
+  const metaParts = [shortId !== "auto" && !title.endsWith(shortId) ? shortId : "", timeStr].filter(
+    Boolean
+  );
+  return {
+    title,
+    meta: metaParts.join(" · ") || "Saved automatically",
+  };
+}
+
+function describeGatewayEvent(ev: GatewayEvent): { provider: string; action: string } {
+  const rawProv = (ev.provider || "").toLowerCase();
+  const path = ev.path || "";
+
+  let provider = ev.provider.split(" ")[0] || "Gateway";
+  if (rawProv.includes("gemini") || rawProv.includes("google")) provider = "Gemini";
+  else if (rawProv.includes("box")) provider = "Box";
+  else if (rawProv.includes("pinecone")) provider = "Pinecone";
+  else if (rawProv.includes("deepgram")) provider = "Deepgram";
+
+  if (path.includes("generateContent")) return { provider, action: "Generate reply" };
+  if (path.includes("/collaborations")) return { provider, action: "GET /collaborations" };
+  if (path.includes("/shared_items")) return { provider, action: "GET /shared_items" };
+  if (path.includes("/web_links")) return { provider, action: "GET /web_links" };
+  if (path.includes("/upload/files")) return { provider, action: "Upload file" };
+  if (path.includes("/folders/") && path.includes("/items")) return { provider, action: "List folder" };
+  if (path.includes("/folders")) return { provider, action: `${ev.method} folder` };
+  if (path.includes("/files/") && path.includes("/content")) return { provider, action: "Download file" };
+  if (path.includes("/embed")) return { provider, action: "Embed text" };
+  if (path.includes("/vectors/query")) return { provider, action: "Search memory" };
+  if (path.includes("/vectors/upsert")) return { provider, action: "Index document" };
+  if (path.includes("/v1/speak")) return { provider, action: "Synthesize speech" };
+  if (path.includes("/v1/listen")) return { provider, action: "Transcribe audio" };
+
+  const compactPath = path.length > 26 ? `${path.slice(0, 26)}…` : path;
+  return { provider, action: `${ev.method} ${compactPath}` };
+}
+
 export function WorkspaceDrawer({
   open,
   tab,
@@ -60,7 +128,6 @@ export function WorkspaceDrawer({
   documents,
   artifacts,
   briefings,
-  incidents,
   gatewayEvents,
   probeResult,
   busyAction,
@@ -76,6 +143,7 @@ export function WorkspaceDrawer({
 }: WorkspaceDrawerProps) {
   const [fileFilter, setFileFilter] = useState<"ready" | "created" | "blocked">("ready");
   const [logMode, setLogMode] = useState<"gateway" | "network">("gateway");
+  const [showAllSnapshots, setShowAllSnapshots] = useState(false);
   const [expandedBriefingId, setExpandedBriefingId] = useState<number | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
 
@@ -95,16 +163,17 @@ export function WorkspaceDrawer({
   const env = status?.environment;
   const conns = status?.connectors;
   const checkpoints = status?.checkpoints ?? [];
+  const visibleCheckpoints = showAllSnapshots ? checkpoints.slice(0, 10) : checkpoints.slice(0, 3);
   const networkRules = status?.network_policy?.rules?.length ?? 0;
   const auditEvents = (status?.egress_audit ?? []).filter(
     (r) => r.type !== "egress_audit_status"
   );
 
   const connectedApps = [
-    { name: "Box", role: "Your files & folders", ok: !!conns?.has_box },
-    { name: "Pinecone", role: "Private file memory", ok: !!conns?.has_pinecone },
-    { name: "Deepgram", role: "Voice & audio briefings", ok: !!conns?.has_deepgram },
-    { name: "Gemini", role: "Reasoning & analysis", ok: !!conns?.llm_provider },
+    { name: "Box", role: "Files & folders", ok: !!conns?.has_box },
+    { name: "Pinecone", role: "Private memory", ok: !!conns?.has_pinecone },
+    { name: "Deepgram", role: "Voice & briefings", ok: !!conns?.has_deepgram },
+    { name: "Gemini", role: "Reasoning", ok: !!conns?.llm_provider },
   ];
 
   return (
@@ -113,155 +182,161 @@ export function WorkspaceDrawer({
       onClick={onClose}
     >
       <aside
-        className="enter-drawer flex h-full w-full max-w-[430px] flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)]"
+        className="enter-drawer flex h-full w-full max-w-[456px] flex-col overflow-hidden rounded-[20px] bg-[var(--bg-surface)]"
         style={{ boxShadow: "var(--shadow-drawer)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top bar */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
-          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-            Workspace
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close workspace panel"
-            className="pressable hover-surface flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <X size={16} weight="bold" />
-          </button>
-        </div>
+        {/* Clean Editorial Header + Integrated Underlined Tab Bar */}
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-6 pt-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[15.5px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              Workspace
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close workspace panel"
+              className="pressable hover-surface -mr-1.5 flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+            >
+              <X size={16} weight="bold" />
+            </button>
+          </div>
 
-        {/* Concentric 3-tab capsule switcher */}
-        <div className="px-4 pt-3">
-          <div className="grid grid-cols-3 gap-1 rounded-[12px] bg-[var(--bg-subtle)] p-1">
+          <nav className="mt-3 flex items-center gap-6" aria-label="Workspace sections">
             {(
               [
-                { id: "files", label: "Files", count: readyDocs.length + blockedDocs.length },
+                { id: "files", label: "Files", count: readyDocs.length },
                 { id: "briefings", label: "Briefings", count: briefings.length },
-                { id: "safety", label: "Safety", count: incidents.length },
+                { id: "safety", label: "Safety", count: null },
               ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onTabChange(t.id)}
-                className={`pressable rounded-[9px] px-2.5 py-1.5 text-xs font-medium ${
-                  tab === t.id
-                    ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {t.label}
-                {t.count > 0 && (
-                  <span className="font-mono-num ml-1.5 text-[11px] text-[var(--text-tertiary)]">
-                    {t.count}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
+            ).map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onTabChange(t.id)}
+                  className={`relative pb-2.5 text-[13px] font-medium transition-colors ${
+                    active
+                      ? "text-[var(--text-primary)]"
+                      : "text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  {t.count !== null && t.count > 0 && (
+                    <span className="font-mono-num ml-1.5 text-[11px] text-[var(--text-tertiary)]">
+                      {t.count}
+                    </span>
+                  )}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-[-1px] h-[1.5px] rounded-full bg-[var(--text-primary)]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        {/* Drawer Body */}
-        <div className="flex-1 overflow-y-auto px-4 py-4">
+        {/* Scrollable Content Surface */}
+        <div className="flex-1 overflow-y-auto px-6 py-5">
           {/* FILES TAB */}
           {tab === "files" && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex gap-1">
-                  {(
-                    [
-                      { id: "ready", label: `Documents (${readyDocs.length})` },
-                      { id: "created", label: `Created (${artifacts.length})` },
-                      { id: "blocked", label: `Quarantined (${blockedDocs.length})` },
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setFileFilter(f.id)}
-                      className={`pressable rounded-full px-2.5 py-1 text-[11.5px] font-medium ${
-                        fileFilter === f.id
-                          ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                          : "text-[var(--text-secondary)] hover-surface"
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
+            <div>
+              {/* Understated sub-filter */}
+              <div className="mb-4 flex items-center gap-4 text-[12.5px]">
+                {(
+                  [
+                    { id: "ready", label: "Documents", count: readyDocs.length },
+                    { id: "created", label: "Created", count: artifacts.length },
+                    { id: "blocked", label: "Blocked", count: blockedDocs.length },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFileFilter(f.id)}
+                    className={`transition-colors ${
+                      fileFilter === f.id
+                        ? "font-semibold text-[var(--text-primary)]"
+                        : "font-medium text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {f.label}
+                    <span className="font-mono-num ml-1 text-[11px] opacity-70">{f.count}</span>
+                  </button>
+                ))}
               </div>
 
               {fileFilter === "ready" && (
-                <div className="space-y-2.5">
+                <div>
                   {readyDocs.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-[var(--border-strong)] p-6 text-center">
-                      <p className="text-sm font-medium text-[var(--text-primary)]">No files synced yet</p>
+                    <div className="border-t border-[var(--border-subtle)] py-10 text-center">
+                      <p className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                        No files synced yet
+                      </p>
                       <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        Upload a receipt, contract, or audio memo to Box to get started.
+                        Upload a receipt, contract, or audio memo to get started.
                       </p>
                     </div>
                   ) : (
-                    readyDocs.map((doc) => (
-                      <article
-                        key={doc.id}
-                        onClick={() => onPeekDocument(doc)}
-                        className="pressable hover-surface cursor-pointer rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex min-w-0 items-start gap-2.5">
-                            <FilePdf
-                              size={18}
-                              weight="duotone"
-                              className="mt-0.5 shrink-0 text-[var(--accent-solid)]"
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                                {doc.name}
-                              </p>
-                              <p className="mt-0.5 text-[11px] capitalize text-[var(--text-tertiary)]">
-                                {doc.category}
-                              </p>
+                    <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                      {readyDocs.map((doc) => (
+                        <article
+                          key={doc.id}
+                          onClick={() => onPeekDocument(doc)}
+                          className="hover-surface -mx-6 cursor-pointer px-6 py-3.5 transition-colors"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex min-w-0 items-start gap-2.5">
+                              <FilePdf
+                                size={17}
+                                weight="duotone"
+                                className="mt-0.5 shrink-0 text-[var(--accent-solid)]"
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
+                                  {doc.name}
+                                </p>
+                                <p className="mt-0.5 text-[11.5px] capitalize text-[var(--text-tertiary)]">
+                                  {doc.category}
+                                </p>
+                              </div>
                             </div>
+                            {typeof doc.metadata?.amount_usd === "number" && (
+                              <span className="font-mono-num shrink-0 text-[12.5px] font-medium text-[var(--text-primary)]">
+                                $
+                                {doc.metadata.amount_usd.toLocaleString("en-US", {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                              </span>
+                            )}
                           </div>
-                          {typeof doc.metadata?.amount_usd === "number" && (
-                            <span className="font-mono-num shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-primary)]">
-                              $
-                              {doc.metadata.amount_usd.toLocaleString("en-US", {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
-                            </span>
+                          <p className="mt-1.5 pl-[27px] text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                            {doc.summary}
+                          </p>
+                          {doc.metadata?.key_warning && (
+                            <div className="mt-2 ml-[27px] flex items-start gap-1.5 text-[12px] text-[var(--status-warn-text)]">
+                              <Warning size={13} weight="fill" className="mt-0.5 shrink-0" />
+                              <span>{doc.metadata.key_warning}</span>
+                            </div>
                           )}
-                        </div>
-                        <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                          {doc.summary}
-                        </p>
-                        {doc.metadata?.key_warning && (
-                          <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] px-2.5 py-2 text-[11.5px] text-[var(--status-warn-text)]">
-                            <Warning size={14} weight="fill" className="mt-0.5 shrink-0" />
-                            <span>{doc.metadata.key_warning}</span>
-                          </div>
-                        )}
-                      </article>
-                    ))
+                        </article>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
 
               {fileFilter === "created" && (
-                <div className="space-y-3">
+                <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                   {artifacts.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-[var(--text-secondary)]">
-                      Charts, spreadsheets, and audio briefings you create will appear here.
+                    <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
+                      Charts, spreadsheets, PDFs, and audio briefings appear here.
                     </p>
                   ) : (
                     artifacts.map((art) => (
-                      <article
-                        key={art.id}
-                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3"
-                      >
+                      <article key={art.id} className="py-3.5">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2">
                             {art.kind === "chart" ? (
@@ -273,13 +348,13 @@ export function WorkspaceDrawer({
                             ) : (
                               <FileCsv size={15} weight="duotone" className="shrink-0 text-[var(--accent-solid)]" />
                             )}
-                            <span className="truncate font-mono-num text-xs text-[var(--text-primary)]">
+                            <span className="truncate font-mono-num text-[12.5px] font-medium text-[var(--text-primary)]">
                               {art.name}
                             </span>
                           </div>
                           {art.box_file_id && (
-                            <span className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-                              Saved in Box
+                            <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">
+                              In Box
                             </span>
                           )}
                         </div>
@@ -313,13 +388,13 @@ export function WorkspaceDrawer({
                         )}
 
                         {(art.kind === "csv" || art.kind === "report" || art.kind === "pdf") && (
-                          <div className="mt-2 flex items-center gap-3">
+                          <div className="mt-2 flex items-center gap-4 pl-[23px]">
                             {art.kind === "pdf" && (
                               <a
                                 href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline"
+                                className="text-xs font-medium text-[var(--accent-text)] hover:underline"
                               >
                                 Open PDF
                               </a>
@@ -327,9 +402,9 @@ export function WorkspaceDrawer({
                             <a
                               href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
                               download={art.name}
-                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
-                              <DownloadSimple size={14} weight="bold" />
+                              <DownloadSimple size={13} weight="bold" />
                               Download
                             </a>
                           </div>
@@ -341,359 +416,376 @@ export function WorkspaceDrawer({
               )}
 
               {fileFilter === "blocked" && (
-                <div className="space-y-2.5">
+                <div className="border-t border-[var(--border-subtle)]">
                   {blockedDocs.length === 0 ? (
-                    <div className="rounded-2xl bg-[var(--bg-subtle)] p-5 text-center">
-                      <Check size={20} weight="bold" className="mx-auto text-[var(--text-secondary)]" />
-                      <p className="mt-2 text-xs font-medium text-[var(--text-primary)]">
+                    <div className="py-10 text-center">
+                      <Check size={18} weight="bold" className="mx-auto text-[var(--text-tertiary)]" />
+                      <p className="mt-2 text-xs font-medium text-[var(--text-secondary)]">
                         No suspicious files found
                       </p>
                     </div>
                   ) : (
-                    blockedDocs.map((doc) => (
-                      <article
-                        key={doc.id}
-                        className="rounded-2xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] p-3.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {blockedDocs.map((doc) => (
+                        <article key={doc.id} className="py-3.5">
                           <div className="flex items-center gap-2">
                             <WarningCircle
-                              size={16}
+                              size={15}
                               weight="fill"
                               className="shrink-0 text-[var(--status-danger-text)]"
                             />
-                            <p className="truncate text-[13px] font-medium text-[var(--status-danger-text)]">
+                            <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
                               {doc.name}
                             </p>
                           </div>
-                        </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--status-danger-text)]/90">
-                          Blocked hidden prompt-injection instructions. Kept out of your searchable memory.
-                        </p>
-                      </article>
-                    ))
+                          <p className="mt-1 pl-[23px] text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                            Quarantined automatically after detecting hidden prompt-injection
+                            instructions. Excluded from your searchable memory.
+                          </p>
+                        </article>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
-
-              {/* Bottom file actions */}
-              <div className="flex gap-2 pt-2">
-                <input
-                  ref={uploadRef}
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      onUploadFile(f);
-                      e.target.value = "";
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={!conns?.has_box || busyAction !== null}
-                  onClick={() => uploadRef.current?.click()}
-                  className="pressable inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
-                >
-                  <UploadSimple size={14} weight="bold" />
-                  Upload file
-                </button>
-                <button
-                  type="button"
-                  disabled={!conns?.has_box || busyAction !== null}
-                  onClick={onSyncBox}
-                  className="pressable hover-surface inline-flex items-center justify-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-45"
-                >
-                  <ArrowsClockwise
-                    size={14}
-                    weight="bold"
-                    className={busyAction === "sync" ? "animate-spin" : ""}
-                  />
-                  Sync Box
-                </button>
-              </div>
             </div>
           )}
 
           {/* BRIEFINGS TAB */}
           {tab === "briefings" && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--bg-subtle)] p-3.5">
+            <div>
+              <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
                 <div>
-                  <p className="text-xs font-semibold text-[var(--text-primary)]">
-                    Automatic daily catch-up
+                  <p className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    Daily catch-up
                   </p>
-                  <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
-                    Wakes every morning at 07:30 UTC, saves MP3 to Box, then sleeps.
+                  <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
+                    Recorded every morning at 07:30 UTC and saved to Box.
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={busyAction !== null}
                   onClick={onGenerateBriefing}
-                  className="pressable shrink-0 rounded-full bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                  className="pressable h-8 shrink-0 rounded-[10px] bg-[var(--accent-solid)] px-3.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
                 >
                   {busyAction === "briefing" ? "Recording…" : "Record now"}
                 </button>
               </div>
 
               {briefings.length === 0 ? (
-                <p className="py-8 text-center text-xs text-[var(--text-secondary)]">
+                <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
                   No morning briefings recorded yet.
                 </p>
               ) : (
-                briefings.map((b) => (
-                  <article
-                    key={b.id}
-                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="text-[13px] font-semibold text-[var(--text-primary)]">
-                          {b.title}
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                          {b.docs_count} {b.docs_count === 1 ? "file" : "files"} ·{" "}
-                          {b.incidents_count} {b.incidents_count === 1 ? "threat" : "threats"} blocked
-                        </p>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {briefings.map((b) => (
+                    <article key={b.id} className="py-4">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div>
+                          <p className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                            {b.title}
+                          </p>
+                          <p className="mt-0.5 text-[11.5px] text-[var(--text-tertiary)]">
+                            {b.docs_count} {b.docs_count === 1 ? "file" : "files"} ·{" "}
+                            {b.incidents_count} {b.incidents_count === 1 ? "threat" : "threats"} blocked
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedBriefingId((cur) => (cur === b.id ? null : b.id))
+                          }
+                          className="pressable text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          {expandedBriefingId === b.id ? "Hide transcript" : "Transcript"}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedBriefingId((cur) => (cur === b.id ? null : b.id))
-                        }
-                        className="pressable text-xs font-medium text-[var(--accent-text)] hover:underline"
-                      >
-                        {expandedBriefingId === b.id ? "Hide text" : "Read text"}
-                      </button>
-                    </div>
 
-                    {b.audio_filename && (
-                      <div className="mt-3">
-                        <AudioBar src={`/api/artifacts/${encodeURIComponent(b.audio_filename)}`} />
-                      </div>
-                    )}
+                      {b.audio_filename && (
+                        <div className="mt-3">
+                          <AudioBar src={`/api/artifacts/${encodeURIComponent(b.audio_filename)}`} />
+                        </div>
+                      )}
 
-                    {expandedBriefingId === b.id && (
-                      <p className="mt-3 rounded-xl bg-[var(--bg-surface)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-                        {b.script_text}
-                      </p>
-                    )}
-                  </article>
-                ))
+                      {expandedBriefingId === b.id && (
+                        <p className="mt-3 rounded-xl bg-[var(--bg-subtle)] p-3.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                          {b.script_text}
+                        </p>
+                      )}
+                    </article>
+                  ))}
+                </div>
               )}
             </div>
           )}
 
-          {/* SAFETY & UNDO TAB */}
+          {/* SAFETY TAB — Clean Linear / Apple Settings Hierarchy */}
           {tab === "safety" && (
-            <div className="space-y-5">
-              {/* Plain-English Protection Summary */}
-              <div>
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                    Privacy & isolation
+            <div className="space-y-8">
+              {/* 1. Isolation & Controls */}
+              <section>
+                <div className="mb-3">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Isolation
                   </h3>
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={onRunProbe}
-                    className="pressable text-xs font-medium text-[var(--accent-text)] hover:underline disabled:opacity-50"
-                  >
-                    {busyAction === "probe" ? "Checking…" : "Run live check"}
-                  </button>
+                  <p className="mt-0.5 text-[12px] text-[var(--text-tertiary)]">
+                    Hardware-isolated workspace with zero stored keys.
+                  </p>
                 </div>
 
-                <div className="divide-y divide-[var(--border-subtle)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5">
-                  <div className="flex items-center justify-between py-2.5 text-xs">
-                    <span className="text-[var(--text-secondary)]">
-                      Passwords on this computer
-                    </span>
-                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
-                      {env ? `${env.secret_env_vars_found} stored` : "0 stored"}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between py-2.5 text-xs">
-                    <span className="text-[var(--text-secondary)]">
-                      Outbound internet access
-                    </span>
-                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
-                      {networkRules > 0 ? "Locked off" : "Default"}
+                <dl className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <div>
+                      <dt className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Stored credentials
+                      </dt>
+                      <dd className="text-[11.5px] text-[var(--text-tertiary)]">
+                        Secrets in workspace environment
+                      </dd>
+                    </div>
+                    <span className="font-mono-num text-[13px] font-medium text-[var(--text-primary)]">
+                      {env ? env.secret_env_vars_found : 0}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between py-2.5 text-xs">
-                    <span className="text-[var(--text-secondary)]">
-                      Box sharing & collaborators
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <div>
+                      <dt className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Outbound internet
+                      </dt>
+                      <dd className="text-[11.5px] text-[var(--text-tertiary)]">
+                        Host-level network egress
+                      </dd>
+                    </div>
+                    <span className="text-[13px] font-medium text-[var(--text-primary)]">
+                      {networkRules > 0 ? "Blocked" : "Default"}
                     </span>
-                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 py-2.5">
+                    <div>
+                      <dt className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Box sharing
+                      </dt>
+                      <dd className="text-[11.5px] text-[var(--text-tertiary)]">
+                        Collaborations & public links
+                      </dd>
+                    </div>
+                    <span className="font-mono-num text-[13px] font-medium text-[var(--text-primary)]">
                       Blocked (403)
                     </span>
                   </div>
-                </div>
+                </dl>
 
                 {probeResult && (
-                  <div className="enter-up mt-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-xs text-[var(--text-primary)]">
-                    <p className="inline-flex items-center gap-1.5 font-semibold">
+                  <div className="enter-up mt-3 rounded-[10px] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                    <p className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
                       <Check size={13} weight="bold" className="text-[var(--accent-solid)]" />
-                      Live check passed
+                      All checks passed
                     </p>
-                    <p className="mt-1 text-[11.5px] text-[var(--text-secondary)]">
-                      0 secrets in env ·{" "}
-                      <code className="font-mono-num rounded bg-[var(--bg-subtle)] px-1 text-[var(--text-primary)]">
-                        evil.example
-                      </code>{" "}
+                    <p className="mt-0.5 text-[11.5px]">
+                      0 secrets stored ·{" "}
+                      <span className="font-mono-num text-[var(--text-primary)]">evil.example</span>{" "}
                       {probeResult.egress_probe.blocked ? "blocked at host" : "reachable"} · Box
-                      sharing returned HTTP {probeResult.box_policy_probe.status_code}.
+                      sharing HTTP {probeResult.box_policy_probe.status_code}.
                     </p>
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  disabled={!conns?.has_box || busyAction !== null}
-                  onClick={() => {
-                    onClose();
-                    onTestSafety();
-                  }}
-                  className="pressable hover-surface mt-2.5 w-full rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-45"
-                >
-                  Run security test
-                </button>
-              </div>
+                <div className="mt-3.5 grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={onRunProbe}
+                    className="pressable hover-surface h-9 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] disabled:opacity-45"
+                  >
+                    {busyAction === "probe" ? "Verifying…" : "Verify locks"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!conns?.has_box || busyAction !== null}
+                    onClick={() => {
+                      onClose();
+                      onTestSafety();
+                    }}
+                    className="pressable hover-surface h-9 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[12.5px] font-medium text-[var(--text-primary)] disabled:opacity-45"
+                  >
+                    Simulate threat
+                  </button>
+                </div>
+              </section>
 
-              {/* Connected Services */}
-              <div>
-                <h3 className="mb-2 text-xs font-semibold text-[var(--text-primary)]">
-                  Connected via Fly.io Sprites Gateway
-                </h3>
-                <div className="grid grid-cols-2 gap-2">
+              {/* 2. Connected Services — Clean Flush List */}
+              <section>
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Connectors
+                  </h3>
+                  <span className="text-[11.5px] text-[var(--text-tertiary)]">
+                    Sprites Gateway
+                  </span>
+                </div>
+
+                <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
                   {connectedApps.map((app) => (
                     <div
                       key={app.name}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2"
+                      className="flex items-center justify-between gap-4 py-2.5"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className="text-[13px] font-medium text-[var(--text-primary)]">
                           {app.name}
                         </span>
-                        <span
-                          className={`text-[10.5px] font-medium ${
-                            app.ok ? "text-[var(--text-secondary)]" : "text-[var(--text-tertiary)]"
-                          }`}
-                        >
-                          {app.ok ? "Connected" : "Offline"}
+                        <span className="truncate text-[12px] text-[var(--text-tertiary)]">
+                          {app.role}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{app.role}</p>
+                      <span
+                        className={`shrink-0 text-[12px] font-medium ${
+                          app.ok ? "text-[var(--text-secondary)]" : "text-[var(--text-tertiary)]"
+                        }`}
+                      >
+                        {app.ok ? "Active" : "Offline"}
+                      </span>
                     </div>
                   ))}
                 </div>
-              </div>
+              </section>
 
-              {/* Safety Snapshots (Undo) */}
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                    Safety snapshots (~300ms undo)
+              {/* 3. Restore Points — Clean Humanized List */}
+              <section>
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Restore points
                   </h3>
                   <button
                     type="button"
                     disabled={busyAction !== null}
                     onClick={onCreateCheckpoint}
-                    className="pressable inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline disabled:opacity-50"
+                    className="pressable text-[12px] font-medium text-[var(--accent-text)] hover:underline disabled:opacity-45"
                   >
-                    <Camera size={13} weight="bold" />
                     Save snapshot
                   </button>
                 </div>
 
-                <div className="space-y-1.5">
-                  {checkpoints.slice(0, 5).map((cp) => (
-                    <div
-                      key={cp.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-medium text-[var(--text-primary)]">
-                          {cp.comment || cp.id}
-                        </p>
-                        <p className="font-mono-num text-[10.5px] text-[var(--text-tertiary)]">
-                          {cp.id}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => onRestoreCheckpoint(cp.id)}
-                        className="pressable hover-surface inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)]"
+                <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                  {visibleCheckpoints.map((cp) => {
+                    const info = describeCheckpoint(cp);
+                    return (
+                      <div
+                        key={cp.id}
+                        title={cp.comment || cp.id}
+                        className="flex items-center justify-between gap-3 py-2.5"
                       >
-                        <ArrowCounterClockwise size={11} weight="bold" />
-                        Undo
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                            {info.title}
+                          </p>
+                          <p className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
+                            {info.meta}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => onRestoreCheckpoint(cp.id)}
+                          className="pressable shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
 
-              {/* Activity Log */}
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">Activity log</h3>
-                  <div className="flex gap-1 rounded-lg bg-[var(--bg-subtle)] p-0.5">
+                {checkpoints.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSnapshots((v) => !v)}
+                    className="mt-2 text-[12px] font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                  >
+                    {showAllSnapshots
+                      ? "Show fewer"
+                      : `Show ${Math.min(checkpoints.length, 10) - 3} earlier snapshots`}
+                  </button>
+                )}
+              </section>
+
+              {/* 4. Activity Ledger — Clean Tabular Rows, Zero Pink Bars */}
+              <section>
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    Activity
+                  </h3>
+                  <div className="flex items-center gap-3 text-[12px]">
                     <button
                       type="button"
                       onClick={() => setLogMode("gateway")}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      className={
                         logMode === "gateway"
-                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                          : "text-[var(--text-secondary)]"
-                      }`}
+                          ? "font-semibold text-[var(--text-primary)]"
+                          : "font-medium text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                      }
                     >
-                      Gateway ({gatewayEvents.length})
+                      Requests
+                      <span className="font-mono-num ml-1 text-[11px] opacity-70">
+                        {gatewayEvents.length}
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setLogMode("network")}
-                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      className={
                         logMode === "network"
-                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
-                          : "text-[var(--text-secondary)]"
-                      }`}
+                          ? "font-semibold text-[var(--text-primary)]"
+                          : "font-medium text-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+                      }
                     >
-                      Blocked ({auditEvents.length})
+                      Blocked
+                      <span className="font-mono-num ml-1 text-[11px] opacity-70">
+                        {auditEvents.length}
+                      </span>
                     </button>
                   </div>
                 </div>
 
-                <div className="max-h-56 space-y-1 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2 font-mono-num text-[10.5px]">
+                <div className="max-h-[240px] divide-y divide-[var(--border-subtle)] overflow-y-auto border-y border-[var(--border-subtle)]">
                   {logMode === "gateway" ? (
-                    gatewayEvents.slice(0, 25).map((ev) => {
+                    gatewayEvents.slice(0, 20).map((ev) => {
                       const isBlocked = ev.blocked || ev.status_code === 403;
+                      const desc = describeGatewayEvent(ev);
                       return (
                         <div
                           key={ev.id}
-                          className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 ${
-                            isBlocked
-                              ? "bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]"
-                              : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                          }`}
+                          className="flex items-center justify-between gap-3 py-2 text-[12px]"
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className="shrink-0 font-semibold">{ev.status_code}</span>
-                            <span className="truncate text-[var(--text-primary)]">
-                              {ev.provider.split(" ")[0]} {ev.method} {ev.path}
+                          <div className="flex min-w-0 items-baseline gap-2.5">
+                            <span
+                              className={`font-mono-num w-8 shrink-0 text-[11.5px] font-medium ${
+                                isBlocked
+                                  ? "text-[var(--status-danger-text)]"
+                                  : "text-[var(--text-tertiary)]"
+                              }`}
+                            >
+                              {ev.status_code}
+                            </span>
+                            <span className="shrink-0 font-medium text-[var(--text-primary)]">
+                              {desc.provider}
+                            </span>
+                            <span className="truncate text-[var(--text-secondary)]">
+                              {desc.action}
                             </span>
                           </div>
-                          <span className="shrink-0 opacity-70">{ev.latency_ms}ms</span>
+                          <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
+                            {ev.latency_ms}ms
+                          </span>
                         </div>
                       );
                     })
                   ) : auditEvents.length === 0 ? (
-                    <p className="p-2 text-center text-[var(--text-tertiary)]">
-                      Blocked outbound requests from Fly’s host firewall appear here.
+                    <p className="py-6 text-center text-xs text-[var(--text-tertiary)]">
+                      No blocked outbound attempts recorded.
                     </p>
                   ) : (
                     auditEvents
@@ -702,25 +794,67 @@ export function WorkspaceDrawer({
                       .map((row, idx) => (
                         <div
                           key={idx}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-[var(--status-danger-bg)] px-2 py-1 text-[var(--status-danger-text)]"
+                          className="flex items-center justify-between gap-3 py-2 text-[12px]"
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className="shrink-0 font-semibold">DENY</span>
-                            <span className="truncate">
+                          <div className="flex min-w-0 items-baseline gap-2.5">
+                            <span className="font-mono-num w-10 shrink-0 text-[11px] font-medium text-[var(--status-danger-text)]">
+                              DENY
+                            </span>
+                            <span className="font-mono-num truncate text-[var(--text-primary)]">
                               {String(row.authority || row.domain || row.host || "outbound")}
                             </span>
                           </div>
-                          <span className="shrink-0 opacity-80">
+                          <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
                             {String(row.protocol || "dns")}
                           </span>
                         </div>
                       ))
                   )}
                 </div>
-              </div>
+              </section>
             </div>
           )}
         </div>
+
+        {/* Sticky Footer Actions on Files Tab */}
+        {tab === "files" && (
+          <div className="flex shrink-0 items-center gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-3.5">
+            <input
+              ref={uploadRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) {
+                  onUploadFile(f);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              disabled={!conns?.has_box || busyAction !== null}
+              onClick={() => uploadRef.current?.click()}
+              className="pressable inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-[var(--accent-solid)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+            >
+              <UploadSimple size={14} weight="bold" />
+              Upload file
+            </button>
+            <button
+              type="button"
+              disabled={!conns?.has_box || busyAction !== null}
+              onClick={onSyncBox}
+              className="pressable hover-surface inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-[12.5px] font-medium text-[var(--text-primary)] disabled:opacity-45"
+            >
+              <ArrowsClockwise
+                size={14}
+                weight="bold"
+                className={busyAction === "sync" ? "animate-spin" : ""}
+              />
+              Sync Box
+            </button>
+          </div>
+        )}
       </aside>
     </div>
   );
