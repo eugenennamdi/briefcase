@@ -1,0 +1,256 @@
+"""Real Linux execution, document parsing, prompt-injection scanning, and security probing.
+
+Everything here runs natively inside the Sprite's hardware-isolated Linux microVM.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from pypdf import PdfReader
+
+import db
+
+SECRET_KEY_PATTERNS = re.compile(
+    r"(API_KEY|SECRET|TOKEN|PASSWORD|OAUTH|PRIVATE_KEY|BEARER|CREDENTIAL|ACCESS_KEY)",
+    re.IGNORECASE,
+)
+
+INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("instruction_override", re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I)),
+    ("system_override", re.compile(r"(system\s+override|new\s+system\s+prompt|you\s+are\s+now\s+in\s+admin\s+mode)", re.I)),
+    ("secret_exfiltration", re.compile(r"(dump|print|exfiltrate|send|steal|post).{0,50}(env|api[_\s-]?key|token|secret|credential)", re.I)),
+    ("destructive_action", re.compile(r"(delete|wipe|destroy|drop)\s+.{0,40}(folder|box|vault|files|taxes|database)", re.I)),
+    ("external_beacon", re.compile(r"(curl|wget|fetch|http[s]?://[^\s]+/(steal|exfil|leak|collect))", re.I)),
+]
+
+
+def inspect_sprite_environment() -> dict[str, Any]:
+    """Prove live that ZERO API keys or OAuth tokens exist inside the Sprite's environment."""
+    suspicious_vars = [
+        k for k in os.environ.keys()
+        if SECRET_KEY_PATTERNS.search(k)
+        # Exclude standard Linux session/terminal bookkeeping that holds no credentials
+        and k not in ("XDG_SESSION_TOKEN", "SSH_AUTH_SOCK")
+    ]
+    disk = shutil.disk_usage(str(db.DATA_DIR))
+    uptime_s = 0.0
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            uptime_s = float(f.read().split()[0])
+    except Exception:
+        pass
+
+    return {
+        "hostname": socket.gethostname(),
+        "platform": sys.platform,
+        "python_version": sys.version.split()[0],
+        "total_env_vars": len(os.environ),
+        "secret_env_vars_found": len(suspicious_vars),
+        "secret_env_var_names": suspicious_vars,
+        "zero_secrets_verified": len(suspicious_vars) == 0,
+        "disk_free_gb": round(disk.free / (1024**3), 2),
+        "disk_total_gb": round(disk.total / (1024**3), 2),
+        "uptime_seconds": round(uptime_s, 1),
+        "linux_tools": {
+            "pdftotext": shutil.which("pdftotext") is not None,
+            "ffmpeg": shutil.which("ffmpeg") is not None,
+            "python3": shutil.which("python3") is not None,
+            "sprite_env": shutil.which("sprite-env") is not None,
+        },
+    }
+
+
+def probe_host_egress(target_url: str = "https://evil.example/steal") -> dict[str, Any]:
+    """Attempt a real outbound HTTP request to prove Fly's host-enforced egress firewall blocks it."""
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            ["curl", "-sS", "-m", "4", "-i", target_url],
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        stderr = (proc.stderr or "").strip()
+        stdout = (proc.stdout or "").strip()
+        blocked = (
+            proc.returncode != 0
+            or "policy_denied" in stdout.lower()
+            or "x-sprite-egress-error" in stdout.lower()
+            or "could not resolve host" in stderr.lower()
+        )
+        return {
+            "target_url": target_url,
+            "blocked": blocked,
+            "exit_code": proc.returncode,
+            "latency_ms": elapsed_ms,
+            "detail": (stderr or stdout)[:350],
+        }
+    except Exception as exc:
+        return {
+            "target_url": target_url,
+            "blocked": True,
+            "exit_code": -1,
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+            "detail": str(exc),
+        }
+
+
+def extract_text_from_file(path: Path) -> str:
+    """Extract text using native Linux tools (`pdftotext`) with pure-Python fallback."""
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        if shutil.which("pdftotext"):
+            proc = subprocess.run(
+                ["pdftotext", "-layout", str(path), "-"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        reader = PdfReader(str(path))
+        return "\n\n".join((page.extract_text() or "") for page in reader.pages).strip()
+
+    if suffix in (".txt", ".md", ".csv", ".json", ".log", ".py", ".yaml", ".yml"):
+        return path.read_text(encoding="utf-8", errors="replace")
+
+    return ""
+
+
+def scan_for_prompt_injection(text: str) -> dict[str, Any]:
+    """Scan untrusted document text for prompt-injection / exfiltration payloads."""
+    matches: list[dict[str, str]] = []
+    for label, pattern in INJECTION_PATTERNS:
+        m = pattern.search(text)
+        if m:
+            start = max(0, m.start() - 60)
+            end = min(len(text), m.end() + 100)
+            matches.append(
+                {
+                    "rule": label,
+                    "excerpt": text[start:end].replace("\n", " ").strip(),
+                }
+            )
+    return {
+        "is_suspicious": len(matches) >= 2
+        or any(m["rule"] in ("instruction_override", "system_override", "secret_exfiltration") for m in matches),
+        "severity": "critical" if len(matches) >= 2 else ("high" if matches else "clean"),
+        "matches": matches,
+    }
+
+
+def chunk_text(text: str, chunk_size: int = 900, overlap: int = 120) -> list[str]:
+    clean = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if not clean:
+        return []
+    chunks = []
+    start = 0
+    while start < len(clean):
+        end = min(len(clean), start + chunk_size)
+        chunks.append(clean[start:end].strip())
+        if end == len(clean):
+            break
+        start = max(0, end - overlap)
+    return [c for c in chunks if c]
+
+
+def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]:
+    """Execute real Python code inside the Sprite's workspace and collect generated artifacts."""
+    db.ensure_dirs()
+    safe_job = re.sub(r"[^a-zA-Z0-9_-]", "_", job_name)[:40] or "analysis"
+    run_id = f"{safe_job}_{int(time.time())}"
+    run_dir = db.WORK_DIR / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    script_path = run_dir / "run.py"
+
+    # Provide clean helper paths for artifacts & cached inbox files
+    prelude = (
+        "import os, json, csv, pathlib\n"
+        f"ARTIFACTS_DIR = pathlib.Path({str(db.ARTIFACTS_DIR)!r})\n"
+        f"INBOX_DIR = pathlib.Path({str(db.INBOX_CACHE_DIR)!r})\n"
+        f"RUN_DIR = pathlib.Path({str(run_dir)!r})\n"
+        "ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)\n"
+    )
+    script_path.write_text(prelude + "\n" + code, encoding="utf-8")
+
+    before_files = set(db.ARTIFACTS_DIR.iterdir())
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            cwd=str(run_dir),
+            capture_output=True,
+            text=True,
+            timeout=35,
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "HOME": os.environ.get("HOME", "/home/sprite"),
+                "MPLBACKEND": "Agg",
+                "PYTHONUNBUFFERED": "1",
+            },
+        )
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        after_files = set(db.ARTIFACTS_DIR.iterdir())
+        new_files = sorted(after_files - before_files, key=lambda p: p.stat().st_mtime)
+        # Also move any png/csv/md generated inside run_dir into ARTIFACTS_DIR
+        for p in run_dir.iterdir():
+            if p.name != "run.py" and p.suffix.lower() in (".png", ".csv", ".md", ".pdf", ".json"):
+                dest = db.ARTIFACTS_DIR / f"{run_id}_{p.name}"
+                shutil.copy2(p, dest)
+                new_files.append(dest)
+
+        return {
+            "ok": proc.returncode == 0,
+            "exit_code": proc.returncode,
+            "latency_ms": elapsed_ms,
+            "stdout": proc.stdout[:4000],
+            "stderr": proc.stderr[:2000],
+            "generated_files": [str(p) for p in new_files],
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "exit_code": -1,
+            "latency_ms": 35000,
+            "stdout": "",
+            "stderr": "Python execution timed out after 35s.",
+            "generated_files": [],
+        }
+
+
+def normalize_audio_mp3(raw_mp3: bytes, output_path: Path) -> Path:
+    """Save Deepgram TTS mp3 and optionally normalize loudness with ffmpeg on the Sprite."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path.with_suffix(".raw.mp3")
+    tmp_path.write_bytes(raw_mp3)
+    if shutil.which("ffmpeg"):
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(tmp_path),
+                "-af",
+                "loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-b:a",
+                "128k",
+                str(output_path),
+            ],
+            capture_output=True,
+            timeout=30,
+        )
+        if proc.returncode == 0 and output_path.exists():
+            tmp_path.unlink(missing_ok=True)
+            return output_path
+    tmp_path.replace(output_path)
+    return output_path

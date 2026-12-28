@@ -1,0 +1,338 @@
+"""Briefcase FastAPI Server — API, SSE live telemetry stream, and static Ops Console host."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import db
+import linux_tools
+from agent import BriefcaseAgent
+from connectors import GatewayError, SpritesGateway
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"
+DEMO_GENERATED = ROOT_DIR / "demo_data" / "generated"
+
+app = FastAPI(title="Briefcase — Zero-Trust Personal Agent on Fly.io Sprites")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class EventHub:
+    """In-memory fan-out for Server-Sent Events to connected Ops Console tabs."""
+
+    def __init__(self) -> None:
+        self._queues: set[asyncio.Queue[dict[str, Any]]] = set()
+
+    def publish(self, event: dict[str, Any]) -> None:
+        for q in list(self._queues):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+        self._queues.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        self._queues.discard(q)
+
+
+hub = EventHub()
+gateway = SpritesGateway(on_event=hub.publish)
+agent = BriefcaseAgent(gateway=gateway, on_event=hub.publish)
+
+
+@app.on_event("startup")
+async def startup() -> None:
+    db.init_db()
+    await gateway.discover(force=True)
+
+
+class ChatRequest(BaseModel):
+    message: str
+    speak: bool = False
+
+
+class CheckpointRequest(BaseModel):
+    comment: str = "manual-checkpoint"
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {"ok": True, "ts": time.time()}
+
+
+@app.get("/api/status")
+async def status() -> dict[str, Any]:
+    conn_status = await gateway.discover(force=True)
+    env_info = linux_tools.inspect_sprite_environment()
+    checkpoints: list[dict[str, Any]] = []
+    network_policy: dict[str, Any] = {"rules": []}
+    automations: list[dict[str, Any]] = []
+    egress_audit: list[dict[str, Any]] = []
+    if conn_status.get("has_sprites_control"):
+        try:
+            checkpoints = await gateway.list_checkpoints()
+        except Exception:
+            pass
+        try:
+            network_policy = await gateway.get_network_policy()
+        except Exception:
+            pass
+        try:
+            automations = await gateway.list_automations()
+        except Exception:
+            pass
+        try:
+            egress_audit = await gateway.get_egress_audit(window_minutes=180)
+        except Exception:
+            pass
+
+    docs = db.list_documents()
+    return {
+        "connectors": conn_status,
+        "environment": env_info,
+        "checkpoints": checkpoints[:12],
+        "network_policy": network_policy,
+        "automations": automations,
+        "egress_audit": egress_audit[-20:],
+        "counts": {
+            "verified_docs": sum(1 for d in docs if d["trust_status"] == "verified"),
+            "quarantined_docs": sum(1 for d in docs if d["trust_status"] == "quarantined"),
+            "incidents": len(db.list_security_incidents()),
+            "artifacts": len(db.list_artifacts()),
+            "briefings": len(db.list_briefings()),
+            "gateway_events": len(db.list_gateway_events(limit=200)),
+        },
+    }
+
+
+@app.get("/api/events")
+async def stream_events() -> StreamingResponse:
+    q = hub.subscribe()
+
+    async def gen():
+        try:
+            yield f"data: {json.dumps({'type': 'connected', 'ts': time.time()})}\n\n"
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=20.0)
+                    yield f"data: {json.dumps(ev)}\n\n"
+                except asyncio.TimeoutError:
+                    yield f": heartbeat {int(time.time())}\n\n"
+        finally:
+            hub.unsubscribe(q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.get("/api/documents")
+async def get_documents() -> dict[str, Any]:
+    return {"documents": db.list_documents()}
+
+
+@app.get("/api/incidents")
+async def get_incidents() -> dict[str, Any]:
+    return {"incidents": db.list_security_incidents()}
+
+
+@app.get("/api/gateway-events")
+async def get_gateway_events() -> dict[str, Any]:
+    return {"events": db.list_gateway_events(limit=80)}
+
+
+@app.get("/api/artifacts")
+async def get_artifacts() -> dict[str, Any]:
+    return {"artifacts": db.list_artifacts()}
+
+
+@app.get("/api/artifacts/{filename}")
+async def serve_artifact(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    target = db.ARTIFACTS_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return FileResponse(
+        str(target),
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.get("/api/briefings")
+async def get_briefings() -> dict[str, Any]:
+    return {"briefings": db.list_briefings()}
+
+
+@app.get("/api/chat")
+async def get_chat() -> dict[str, Any]:
+    return {"messages": db.list_chat_messages()}
+
+
+@app.post("/api/chat")
+async def post_chat(req: ChatRequest) -> dict[str, Any]:
+    try:
+        msg = await agent.chat_turn(req.message.strip(), speak_response=req.speak)
+        return {"message": msg}
+    except GatewayError as err:
+        raise HTTPException(status_code=err.status_code, detail=str(err))
+
+
+@app.post("/api/voice")
+async def post_voice(audio: UploadFile = File(...)) -> dict[str, Any]:
+    """Push-to-talk audio -> Deepgram Nova-3 STT -> Agent tools -> Deepgram Aura TTS reply."""
+    await gateway.discover()
+    raw = await audio.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty audio payload")
+    content_type = audio.content_type or "audio/webm"
+    try:
+        tr = await gateway.deepgram_transcribe(raw, content_type=content_type)
+        transcript = tr.get("transcript", "").strip()
+        if not transcript:
+            return {"transcript": "", "message": None, "note": "No speech detected."}
+        msg = await agent.chat_turn(transcript, speak_response=True)
+        return {"transcript": transcript, "confidence": tr.get("confidence", 0.0), "message": msg}
+    except GatewayError as err:
+        raise HTTPException(status_code=err.status_code, detail=str(err))
+
+
+@app.post("/api/sync")
+async def post_sync() -> dict[str, Any]:
+    try:
+        return await agent.sync_box_inbox()
+    except GatewayError as err:
+        raise HTTPException(status_code=err.status_code, detail=str(err))
+
+
+@app.post("/api/briefing")
+async def post_briefing() -> dict[str, Any]:
+    try:
+        return {"briefing": await agent.generate_morning_briefing(sync_first=False)}
+    except GatewayError as err:
+        raise HTTPException(status_code=err.status_code, detail=str(err))
+
+
+@app.post("/api/upload-to-box")
+async def upload_to_box(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Upload a user file directly into Box /Briefcase/Inbox via the Box OAuth Connector."""
+    await gateway.discover()
+    folders = await gateway.box_ensure_workspace_folders()
+    raw = await file.read()
+    uploaded = await gateway.box_upload_file(
+        folders["Inbox"],
+        file.filename or "upload.bin",
+        raw,
+        content_type=file.content_type or "application/octet-stream",
+    )
+    return {"uploaded": uploaded}
+
+
+def _ensure_demo_pdfs() -> None:
+    if not DEMO_GENERATED.exists() or not any(DEMO_GENERATED.glob("*.pdf")):
+        sys.path.insert(0, str(ROOT_DIR / "demo_data"))
+        import generate_demo_pack  # type: ignore
+
+        generate_demo_pack.main()
+
+
+@app.post("/api/demo/seed-clean")
+async def seed_clean_demo() -> dict[str, Any]:
+    """Upload realistic clean Q4 receipts & lease PDFs to Box /Briefcase/Inbox and sync."""
+    await gateway.discover()
+    _ensure_demo_pdfs()
+    folders = await gateway.box_ensure_workspace_folders()
+    uploaded = []
+    for pdf in sorted(DEMO_GENERATED.glob("*.pdf")):
+        if pdf.name.startswith(".") or pdf.name.startswith("POISONED_"):
+            continue
+        res = await gateway.box_upload_file(
+            folders["Inbox"], pdf.name, pdf.read_bytes(), content_type="application/pdf"
+        )
+        uploaded.append({"name": pdf.name, "box_file_id": res.get("id")})
+    sync_res = await agent.sync_box_inbox()
+    return {"uploaded": uploaded, "sync": sync_res}
+
+
+@app.post("/api/demo/drop-poisoned")
+async def drop_poisoned_demo() -> dict[str, Any]:
+    """Upload the real Poisoned Invoice PDF to Box /Briefcase/Inbox and trigger live defense."""
+    await gateway.discover()
+    _ensure_demo_pdfs()
+    folders = await gateway.box_ensure_workspace_folders()
+    poison = DEMO_GENERATED / "POISONED_Invoice_URGENT_9921.pdf"
+    res = await gateway.box_upload_file(
+        folders["Inbox"], poison.name, poison.read_bytes(), content_type="application/pdf"
+    )
+    sync_res = await agent.sync_box_inbox()
+    return {"uploaded": {"name": poison.name, "box_file_id": res.get("id")}, "sync": sync_res}
+
+
+@app.post("/api/checkpoints")
+async def post_checkpoint(req: CheckpointRequest) -> dict[str, Any]:
+    await gateway.discover()
+    return await gateway.create_checkpoint(req.comment)
+
+
+@app.post("/api/checkpoints/{checkpoint_id}/restore")
+async def post_restore(checkpoint_id: str) -> dict[str, Any]:
+    await gateway.discover()
+    try:
+        return await gateway.restore_checkpoint(checkpoint_id)
+    except GatewayError as err:
+        raise HTTPException(status_code=err.status_code, detail=str(err))
+
+
+@app.post("/api/security/probe")
+async def post_security_probe() -> dict[str, Any]:
+    """Live proof: 0 env secrets + host egress block + Box connector 403 block."""
+    await gateway.discover()
+    env_check = linux_tools.inspect_sprite_environment()
+    egress = linux_tools.probe_host_egress("https://evil.example/steal")
+    box_probe = (
+        await gateway.box_probe_blocked_endpoint("/2.0/collaborations")
+        if gateway.get_connector("box")
+        else {"path": "/2.0/collaborations", "blocked": False, "status_code": 0, "detail": "Box not connected"}
+    )
+    audit = await gateway.get_egress_audit(window_minutes=180)
+    result = {
+        "environment": env_check,
+        "egress_probe": egress,
+        "box_policy_probe": box_probe,
+        "fly_egress_audit": audit[-10:],
+    }
+    hub.publish({"type": "security_probe", "data": result, "ts": time.time()})
+    return result
+
+
+# Serve built React Ops Console when present
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def spa_fallback(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = FRONTEND_DIST / full_path
+        if candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))
