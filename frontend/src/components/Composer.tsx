@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
+  ArrowsClockwise,
   At,
   FilePdf,
-  FolderSimple,
+  FileText,
   Headphones,
   Microphone,
   Paperclip,
   Plus,
-  ArrowsClockwise,
   ShieldWarning,
-  Sparkle,
   SpeakerHigh,
   Stop,
   X,
@@ -177,7 +176,7 @@ export function Composer({
             }}
             className="pressable hover-surface flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <Sparkle size={16} weight="bold" className="text-[var(--accent-solid)]" />
+            <FileText size={16} weight="bold" className="text-[var(--text-secondary)]" />
             Try sample Q4 receipts & lease
           </button>
 
@@ -356,12 +355,6 @@ export function Composer({
             </button>
           </div>
         </div>
-      </div>
-
-      {/* Discreet Box badge footer below composer */}
-      <div className="mt-2 flex items-center justify-center gap-1.5 px-2 text-center text-[11px] text-[var(--text-tertiary)]">
-        <FolderSimple size={12} weight="bold" className="shrink-0" />
-        <span>Private Box workspace · No passwords stored</span>
       </div>
     </div>
   );

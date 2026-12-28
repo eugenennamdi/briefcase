@@ -61,7 +61,7 @@ export function DocumentPeekModal({
                 {doc.pinecone_indexed && (
                   <>
                     <span>·</span>
-                    <span className="text-[var(--status-ok-text)]">Searchable in Pinecone</span>
+                    <span className="text-[var(--text-secondary)]">Indexed in Pinecone</span>
                   </>
                 )}
               </div>

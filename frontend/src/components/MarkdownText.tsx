@@ -7,7 +7,7 @@ function renderCodeAndEmphasis(text: string) {
       return (
         <code
           key={i}
-          className="font-mono-num rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[12.5px] font-normal text-[var(--text-primary)]"
+          className="font-mono-num rounded bg-[var(--bg-subtle)] px-1 py-[1px] text-[13px] font-normal text-[var(--text-primary)]"
         >
           {part.slice(1, -1)}
         </code>

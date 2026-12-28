@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CaretDown, CheckCircle } from "@phosphor-icons/react";
+import { CaretDown, Check } from "@phosphor-icons/react";
 
 interface ToolEntry {
   name: string;
@@ -55,7 +55,7 @@ export function ToolTrace({ tools }: { tools: ToolEntry[] }) {
         <div className="enter-up mt-2 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
           {steps.map((label, idx) => (
             <div key={idx} className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-              <CheckCircle size={14} weight="fill" className="shrink-0 text-[var(--status-ok-text)]" />
+              <Check size={13} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
               <span>{label}</span>
             </div>
           ))}

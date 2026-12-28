@@ -12,8 +12,6 @@
   --bg-surface-hover: #f0f2f6;
   --bg-user-bubble: #f1f3f7;
   --bg-backdrop: rgba(15, 23, 42, 0.24);
-  --dot-pattern: rgba(10, 14, 24, 0.055);
-  --studio-bloom: oklch(0.95 0.025 255 / 0.72);
 
   --text-primary: #0a0a0c;
   --text-secondary: #58606e;
@@ -30,10 +28,6 @@
   --accent-disabled: #c5dcfb;
   --accent-text: #0054bf;
   --accent-glow: rgba(0, 100, 224, 0.14);
-
-  --status-ok-bg: #ecfdf5;
-  --status-ok-text: #047857;
-  --status-ok-border: rgba(4, 120, 87, 0.18);
 
   --status-warn-bg: #fffbeb;
   --status-warn-text: #b45309;
@@ -83,8 +77,6 @@
   --bg-surface-hover: #22242c;
   --bg-user-bubble: #23252d;
   --bg-backdrop: rgba(0, 0, 0, 0.62);
-  --dot-pattern: rgba(255, 255, 255, 0.05);
-  --studio-bloom: oklch(0.32 0.08 258 / 0.24);
 
   --text-primary: #f5f6f8;
   --text-secondary: #a1a7b5;
@@ -101,10 +93,6 @@
   --accent-disabled: rgba(77, 148, 255, 0.28);
   --accent-text: #8cc0ff;
   --accent-glow: rgba(77, 148, 255, 0.24);
-
-  --status-ok-bg: rgba(16, 185, 129, 0.12);
-  --status-ok-text: #6ee7b7;
-  --status-ok-border: rgba(16, 185, 129, 0.25);
 
   --status-warn-bg: rgba(245, 158, 11, 0.12);
   --status-warn-text: #fcd34d;
@@ -178,22 +166,6 @@ body {
   text-wrap: pretty;
 }
 
-/* Luminous Apple Studio backdrop (hero ambient bloom + whisper dot matrix) */
-.studio-atmosphere {
-  background: radial-gradient(
-    ellipse 64% 48% at 50% 14%,
-    var(--studio-bloom),
-    transparent 74%
-  );
-}
-
-.studio-dots {
-  background-image: radial-gradient(var(--dot-pattern) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: radial-gradient(ellipse 60% 52% at 50% 34%, #000 18%, transparent 74%);
-  -webkit-mask-image: radial-gradient(ellipse 60% 52% at 50% 34%, #000 18%, transparent 74%);
-}
-
 /* Apple frosted glass surfaces with reduced-transparency fallback */
 .frosted-surface {
   background-color: var(--bg-surface-glass);
@@ -211,6 +183,7 @@ body {
 
 .emblem-drop {
   filter: var(--emblem-shadow);
+  transition: transform 220ms var(--ease-smooth-out);
 }
 
 /* Tactile press feedback (interfaces.dev + emil-design-eng) */
@@ -236,14 +209,6 @@ body {
 
   .enter-drawer {
     animation: enterDrawer 250ms var(--ease-smooth-out) both;
-  }
-
-  .emblem-float {
-    animation: emblemFloat 5.6s ease-in-out infinite;
-  }
-
-  .phrase-enter {
-    animation: phraseReveal 260ms var(--ease-smooth-out) both;
   }
 
   .shimmer-text {
@@ -293,27 +258,6 @@ body {
   to {
     opacity: 1;
     transform: translateX(0);
-  }
-}
-
-@keyframes emblemFloat {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-4px);
-  }
-}
-
-@keyframes phraseReveal {
-  from {
-    opacity: 0;
-    transform: translateY(5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -372,8 +316,8 @@ body {
   .hover-surface:hover {
     background-color: var(--bg-surface-hover);
   }
-  .emblem-float:hover {
-    animation-play-state: paused;
+  .emblem-drop:hover {
+    transform: translateY(-2px);
   }
 }
 

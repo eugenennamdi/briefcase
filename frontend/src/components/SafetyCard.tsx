@@ -1,4 +1,4 @@
-import { ArrowCounterClockwise, CheckCircle, LockSimple, WarningCircle } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, Check, LockSimple, WarningCircle } from "@phosphor-icons/react";
 import type { SecurityIncident } from "../types";
 
 interface SafetyCardProps {
@@ -45,7 +45,10 @@ export function SafetyCard({
   ];
 
   return (
-    <div className="enter-up max-w-[540px] rounded-[20px] border border-[var(--border-strong)] bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-pill)]">
+    <div
+      className="enter-up max-w-[540px] rounded-[20px] bg-[var(--bg-surface)] p-4"
+      style={{ boxShadow: "var(--shadow-card)" }}
+    >
       <div className="flex items-start gap-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]">
           <WarningCircle size={18} weight="fill" />
@@ -76,10 +79,10 @@ export function SafetyCard({
             key={c.label}
             className="flex items-start gap-2 rounded-xl bg-[var(--bg-subtle)] px-2.5 py-2"
           >
-            <CheckCircle
-              size={15}
-              weight="fill"
-              className="mt-0.5 shrink-0 text-[var(--status-ok-text)]"
+            <Check
+              size={14}
+              weight="bold"
+              className="mt-0.5 shrink-0 text-[var(--text-primary)]"
             />
             <div className="min-w-0">
               <p className="text-xs font-medium text-[var(--text-primary)]">{c.label}</p>

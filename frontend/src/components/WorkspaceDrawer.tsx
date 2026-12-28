@@ -4,13 +4,11 @@ import {
   ArrowsClockwise,
   Camera,
   ChartBar,
-  CheckCircle,
+  Check,
   DownloadSimple,
   FileCsv,
   FilePdf,
   Headphones,
-  LockSimple,
-  ShieldCheck,
   UploadSimple,
   Warning,
   WarningCircle,
@@ -121,12 +119,9 @@ export function WorkspaceDrawer({
       >
         {/* Top bar */}
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-[var(--status-ok-text)]" />
-            <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-              Workspace
-            </h2>
-          </div>
+          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+            Workspace
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -283,7 +278,7 @@ export function WorkspaceDrawer({
                             </span>
                           </div>
                           {art.box_file_id && (
-                            <span className="shrink-0 rounded-full bg-[var(--status-ok-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-ok-text)]">
+                            <span className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                               Saved in Box
                             </span>
                           )}
@@ -349,7 +344,7 @@ export function WorkspaceDrawer({
                 <div className="space-y-2.5">
                   {blockedDocs.length === 0 ? (
                     <div className="rounded-2xl bg-[var(--bg-subtle)] p-5 text-center">
-                      <CheckCircle size={22} weight="fill" className="mx-auto text-[var(--status-ok-text)]" />
+                      <Check size={20} weight="bold" className="mx-auto text-[var(--text-secondary)]" />
                       <p className="mt-2 text-xs font-medium text-[var(--text-primary)]">
                         No suspicious files found
                       </p>
@@ -510,44 +505,44 @@ export function WorkspaceDrawer({
                   </button>
                 </div>
 
-                <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-2 text-[var(--text-primary)]">
-                      <ShieldCheck size={15} weight="fill" className="text-[var(--status-ok-text)]" />
+                <div className="divide-y divide-[var(--border-subtle)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5">
+                  <div className="flex items-center justify-between py-2.5 text-xs">
+                    <span className="text-[var(--text-secondary)]">
                       Passwords on this computer
                     </span>
-                    <span className="font-mono-num font-medium text-[var(--status-ok-text)]">
+                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
                       {env ? `${env.secret_env_vars_found} stored` : "0 stored"}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-2 text-[var(--text-primary)]">
-                      <LockSimple size={15} weight="fill" className="text-[var(--status-ok-text)]" />
+                  <div className="flex items-center justify-between py-2.5 text-xs">
+                    <span className="text-[var(--text-secondary)]">
                       Outbound internet access
                     </span>
-                    <span className="font-mono-num font-medium text-[var(--status-ok-text)]">
+                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
                       {networkRules > 0 ? "Locked off" : "Default"}
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-2 text-[var(--text-primary)]">
-                      <CheckCircle size={15} weight="fill" className="text-[var(--status-ok-text)]" />
-                      Box sharing & collaborator endpoints
+                  <div className="flex items-center justify-between py-2.5 text-xs">
+                    <span className="text-[var(--text-secondary)]">
+                      Box sharing & collaborators
                     </span>
-                    <span className="font-mono-num font-medium text-[var(--status-ok-text)]">
+                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
                       Blocked (403)
                     </span>
                   </div>
                 </div>
 
                 {probeResult && (
-                  <div className="enter-up mt-2.5 rounded-xl border border-[var(--status-ok-border)] bg-[var(--status-ok-bg)] p-3 text-xs text-[var(--status-ok-text)]">
-                    <p className="font-semibold">Live check passed</p>
-                    <p className="mt-1 text-[11.5px] opacity-90">
+                  <div className="enter-up mt-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 text-xs text-[var(--text-primary)]">
+                    <p className="inline-flex items-center gap-1.5 font-semibold">
+                      <Check size={13} weight="bold" className="text-[var(--accent-solid)]" />
+                      Live check passed
+                    </p>
+                    <p className="mt-1 text-[11.5px] text-[var(--text-secondary)]">
                       0 secrets in env ·{" "}
-                      <code className="font-mono-num rounded bg-black/5 px-1 dark:bg-white/10">
+                      <code className="font-mono-num rounded bg-[var(--bg-subtle)] px-1 text-[var(--text-primary)]">
                         evil.example
                       </code>{" "}
                       {probeResult.egress_probe.blocked ? "blocked at host" : "reachable"} · Box
@@ -580,15 +575,17 @@ export function WorkspaceDrawer({
                       key={app.name}
                       className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[var(--text-primary)]">
                           {app.name}
                         </span>
                         <span
-                          className={`h-2 w-2 rounded-full ${
-                            app.ok ? "bg-[var(--status-ok-text)]" : "bg-[var(--text-tertiary)]"
+                          className={`text-[10.5px] font-medium ${
+                            app.ok ? "text-[var(--text-secondary)]" : "text-[var(--text-tertiary)]"
                           }`}
-                        />
+                        >
+                          {app.ok ? "Connected" : "Offline"}
+                        </span>
                       </div>
                       <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{app.role}</p>
                     </div>

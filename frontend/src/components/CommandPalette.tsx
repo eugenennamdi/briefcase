@@ -159,7 +159,7 @@ export function CommandPalette({
       {
         id: "toggle-theme",
         group: "Workspace & safety",
-        label: darkMode ? "Switch to Light Studio mode" : "Switch to Dark Studio mode",
+        label: darkMode ? "Switch to light mode" : "Switch to dark mode",
         icon: "theme",
         run: onToggleTheme,
       },
@@ -244,7 +244,7 @@ export function CommandPalette({
       case "sync":
         return <ArrowsClockwise size={16} weight="bold" className={cls} />;
       case "safety":
-        return <LockSimple size={16} weight="fill" className="shrink-0 text-[var(--status-ok-text)]" />;
+        return <LockSimple size={16} weight="bold" className={cls} />;
       case "attack":
         return <ShieldWarning size={16} weight="bold" className="shrink-0 text-[var(--status-danger-text)]" />;
       case "snapshot":

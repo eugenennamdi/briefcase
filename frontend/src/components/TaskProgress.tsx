@@ -1,4 +1,4 @@
-import { CheckCircle, WarningCircle } from "@phosphor-icons/react";
+import { Check, WarningCircle } from "@phosphor-icons/react";
 import { PixelLoader } from "./PixelLoader";
 import type { TaskProgressStep } from "../types";
 
@@ -25,10 +25,10 @@ export function TaskProgress({ steps, fallbackLabel }: TaskProgressProps) {
         <div key={step.id} className="flex items-center justify-between gap-3 text-xs">
           <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
             {step.status === "done" ? (
-              <CheckCircle
-                size={15}
-                weight="fill"
-                className="shrink-0 text-[var(--status-ok-text)]"
+              <Check
+                size={13}
+                weight="bold"
+                className="shrink-0 text-[var(--text-secondary)]"
               />
             ) : (
               <WarningCircle

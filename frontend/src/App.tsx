@@ -12,8 +12,6 @@ import {
   LockSimple,
   Moon,
   NotePencil,
-  Receipt,
-  ShieldCheck,
   Sun,
   UploadSimple,
   X,
@@ -41,13 +39,6 @@ import type {
   VaultDocument,
 } from "./types";
 
-const HERO_PHRASES = [
-  "tracks every receipt.",
-  "spots contract traps.",
-  "records morning briefs.",
-  "blocks sketchy files.",
-];
-
 const SUGGESTED_ACTIONS = [
   {
     label: "Total my Q4 spending & chart it",
@@ -56,7 +47,7 @@ const SUGGESTED_ACTIONS = [
   },
   {
     label: "Check my lease for hidden traps",
-    prompt: "Check my lease document — are there any auto-renewal traps or deadlines I need to act on?",
+    prompt: "Check my lease document for any auto-renewal traps or deadlines I need to act on.",
   },
   {
     label: "Summarize everything in my Box",
@@ -101,7 +92,6 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [peekDoc, setPeekDoc] = useState<VaultDocument | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
-  const [phraseIdx, setPhraseIdx] = useState(0);
   const [draggingOver, setDraggingOver] = useState(false);
 
   // Voice recording state
@@ -125,14 +115,6 @@ export default function App() {
     const id = window.setTimeout(() => root.classList.remove("no-transitions"), 30);
     return () => window.clearTimeout(id);
   }, [darkMode]);
-
-  // Kinetic hero verb cycle
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setPhraseIdx((i) => (i + 1) % HERO_PHRASES.length);
-    }, 3400);
-    return () => window.clearInterval(id);
-  }, []);
 
   // Global ⌘K / Ctrl+K Spotlight shortcut
   useEffect(() => {
@@ -236,7 +218,7 @@ export default function App() {
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       if (raw.includes("503") || raw.includes("UNAVAILABLE") || raw.includes("high demand")) {
-        setErrorNotice("The AI provider is briefly busy — please try sending again.");
+        setErrorNotice("The AI provider is briefly busy. Please try sending again.");
       } else {
         setErrorNotice(raw.slice(0, 180));
       }
@@ -376,14 +358,6 @@ export default function App() {
         }}
       />
 
-      {/* Luminous Apple Studio Backdrop on Hero */}
-      {!hasConversation && (
-        <>
-          <div className="studio-atmosphere pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
-          <div className="studio-dots pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
-        </>
-      )}
-
       {/* Ultra-Minimal 56px Top Bar */}
       <header className="relative z-10 flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
         <div className="flex items-center gap-2">
@@ -426,29 +400,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Center: Muse-style Living Status Pill */}
-        <button
-          type="button"
-          onClick={() => openDrawer("safety")}
-          className="pressable frosted-surface hover-surface hidden items-center gap-2 rounded-full px-3.5 py-1.5 text-xs md:inline-flex"
-          style={{ boxShadow: "var(--shadow-pill)" }}
-        >
-          <LockSimple size={13} weight="fill" className="text-[var(--status-ok-text)]" />
-          <span
-            className={
-              liveStage ? "shimmer-text font-medium" : "font-medium text-[var(--text-primary)]"
-            }
-          >
-            {liveStage || "Private & locked"}
-          </span>
-          {!liveStage && (
-            <span className="text-[var(--text-tertiary)]">
-              · {verifiedCount} {verifiedCount === 1 ? "file" : "files"}
-            </span>
-          )}
-        </button>
-
-        {/* Right: ⌘K + Files + Theme Toggle */}
+        {/* Right: ⌘K + Files + Safety + Theme Toggle */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -465,11 +417,20 @@ export default function App() {
             onClick={() => openDrawer("files")}
             className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-xs font-medium text-[var(--text-primary)]"
           >
-            <FolderSimple size={14} weight="duotone" className="text-[var(--accent-solid)]" />
+            <FolderSimple size={14} weight="duotone" className="text-[var(--text-secondary)]" />
             <span>Files</span>
             <span className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
               {verifiedCount}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openDrawer("safety")}
+            className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-xs font-medium text-[var(--text-primary)]"
+          >
+            <LockSimple size={13} weight="bold" className="text-[var(--text-secondary)]" />
+            <span>Safety</span>
           </button>
 
           <button
@@ -499,32 +460,26 @@ export default function App() {
         <main className="relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-4 py-6">
           <div className="my-auto flex w-full max-w-[700px] flex-col items-center">
             {/* Sculptural 3D Glass Briefcase Emblem */}
-            <div className="emblem-float mb-3.5 select-none">
+            <div className="mb-4 select-none">
               <img
                 src="/briefcase-emblem.png"
                 alt="Briefcase emblem"
-                className="emblem-drop h-[68px] w-[68px] object-contain sm:h-[80px] sm:w-[80px]"
+                className="emblem-drop h-[64px] w-[64px] object-contain sm:h-[74px] sm:w-[74px]"
               />
             </div>
 
-            {/* Kinetic Apple-Scale Headline */}
-            <h1 className="text-balance text-center text-[30px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--text-primary)] sm:text-[44px]">
-              Your private AI that{" "}
-              <span
-                key={phraseIdx}
-                className="phrase-enter inline-block text-[var(--accent-solid)]"
-              >
-                {HERO_PHRASES[phraseIdx]}
-              </span>
+            {/* Calm Apple-Scale Headline */}
+            <h1 className="text-balance text-center text-[28px] font-semibold leading-[1.1] tracking-[-0.035em] text-[var(--text-primary)] sm:text-[40px]">
+              Your private AI for your files.
             </h1>
 
-            <p className="text-pretty mt-2.5 max-w-[56ch] text-center text-[14.5px] leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
-              Drop receipts, contracts, or voice notes into Box. Ask anything — Briefcase runs real
-              math, drafts PDFs, and stays locked down.
+            <p className="text-pretty mt-2.5 max-w-[54ch] text-center text-[14.5px] leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
+              Drop receipts, contracts, or voice notes into Box. Briefcase runs real math, drafts
+              PDFs, and keeps everything locked down.
             </p>
 
             {/* Floating Hero Composer */}
-            <div className="mt-6 w-full">
+            <div className="mt-7 w-full">
               <Composer
                 value={input}
                 onChange={setInput}
@@ -563,48 +518,10 @@ export default function App() {
               />
             </div>
 
-            {/* Quiet Real-Data Glance Chips */}
-            {insights && (
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                {insights.total_tracked_spend > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSendText(SUGGESTED_ACTIONS[0].prompt)}
-                    className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    <Receipt size={13} weight="duotone" className="text-[var(--accent-solid)]" />
-                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
-                      $
-                      {insights.total_tracked_spend.toLocaleString("en-US", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </span>
-                    <span>tracked in Q4</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => openDrawer("safety")}
-                  className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <ShieldCheck size={13} weight="fill" className="text-[var(--status-ok-text)]" />
-                  <span>0 passwords stored</span>
-                  {insights.quarantined_count > 0 && (
-                    <span>
-                      · {insights.quarantined_count}{" "}
-                      {insights.quarantined_count === 1 ? "threat" : "threats"} blocked
-                    </span>
-                  )}
-                </button>
-              </div>
-            )}
-
             {/* Proactive Cards Row: Attention Card + Today's Morning Briefing */}
             {(topAttention || latestBriefing) && (
               <div
-                className={`mt-5 grid w-full gap-3 ${
+                className={`mt-6 grid w-full gap-3 ${
                   topAttention && latestBriefing ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 max-w-[460px]"
                 }`}
               >
@@ -814,7 +731,7 @@ export default function App() {
                                         {art.name}
                                       </span>
                                       {art.box_file_id && (
-                                        <span className="rounded-full bg-[var(--status-ok-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-ok-text)]">
+                                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                                           Saved in Box
                                         </span>
                                       )}
@@ -852,7 +769,7 @@ export default function App() {
                                       <p className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
                                         {art.name}
                                       </p>
-                                      <p className="mt-0.5 text-[11.5px] text-[var(--status-ok-text)]">
+                                      <p className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
                                         {art.box_file_id
                                           ? "Ready to sign · Saved in Box /Organized"
                                           : "Ready to download"}
@@ -896,7 +813,7 @@ export default function App() {
                                 />
                                 <span className="font-mono-num text-[11.5px]">{art.name}</span>
                                 {art.box_file_id && (
-                                  <span className="text-[11px] text-[var(--status-ok-text)]">
+                                  <span className="text-[11px] text-[var(--text-tertiary)]">
                                     · Saved in Box
                                   </span>
                                 )}
