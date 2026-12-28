@@ -3,6 +3,7 @@ import type {
   BriefingItem,
   ChatMessage,
   GatewayEvent,
+  InsightsData,
   SecurityIncident,
   SecurityProbeResult,
   SystemStatus,
@@ -26,6 +27,7 @@ async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getStatus: () => jsonReq<SystemStatus>("/api/status"),
+  getInsights: () => jsonReq<InsightsData>("/api/insights"),
   getDocuments: () => jsonReq<{ documents: VaultDocument[] }>("/api/documents"),
   getIncidents: () => jsonReq<{ incidents: SecurityIncident[] }>("/api/incidents"),
   getGatewayEvents: () => jsonReq<{ events: GatewayEvent[] }>("/api/gateway-events"),

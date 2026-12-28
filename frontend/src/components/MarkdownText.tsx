@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 
-function renderCode(text: string) {
-  const parts = text.split(/(`[^`]+`)/g);
+function renderCodeAndEmphasis(text: string) {
+  const parts = text.split(/(`[^`]+`|\*[^*\n]+\*)/g);
   return parts.map((part, i) => {
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
       return (
@@ -11,6 +11,13 @@ function renderCode(text: string) {
         >
           {part.slice(1, -1)}
         </code>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2 && !part.startsWith("**")) {
+      return (
+        <em key={i} className="italic text-[var(--text-primary)]">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     return <Fragment key={i}>{part}</Fragment>;
@@ -23,11 +30,11 @@ function renderInline(text: string) {
     if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
       return (
         <strong key={i} className="font-semibold text-[var(--text-primary)]">
-          {renderCode(tok.slice(2, -2))}
+          {renderCodeAndEmphasis(tok.slice(2, -2))}
         </strong>
       );
     }
-    return <Fragment key={i}>{renderCode(tok)}</Fragment>;
+    return <Fragment key={i}>{renderCodeAndEmphasis(tok)}</Fragment>;
   });
 }
 

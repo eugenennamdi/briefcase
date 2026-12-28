@@ -106,6 +106,7 @@ def init_db() -> None:
                 tools_json TEXT NOT NULL DEFAULT '[]',
                 audio_filename TEXT NOT NULL DEFAULT '',
                 artifacts_json TEXT NOT NULL DEFAULT '[]',
+                sources_json TEXT NOT NULL DEFAULT '[]',
                 created_at REAL NOT NULL
             );
 
@@ -116,6 +117,10 @@ def init_db() -> None:
             );
             """
         )
+        # Safe additive migration for existing Sprite SQLite DBs
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(chat_messages)").fetchall()}
+        if "sources_json" not in cols:
+            conn.execute("ALTER TABLE chat_messages ADD COLUMN sources_json TEXT NOT NULL DEFAULT '[]'")
 
 
 def set_kv(key: str, value: Any) -> None:
@@ -387,13 +392,14 @@ def append_chat_message(
     tools: list[dict[str, Any]] | None = None,
     audio_filename: str = "",
     artifacts: list[dict[str, Any]] | None = None,
+    sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     now = time.time()
     with get_conn() as conn:
         cur = conn.execute(
             """
-            INSERT INTO chat_messages (role, content, tools_json, audio_filename, artifacts_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO chat_messages (role, content, tools_json, audio_filename, artifacts_json, sources_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 role,
@@ -401,6 +407,7 @@ def append_chat_message(
                 json.dumps(tools or []),
                 audio_filename,
                 json.dumps(artifacts or []),
+                json.dumps(sources or []),
                 now,
             ),
         )
@@ -412,6 +419,7 @@ def append_chat_message(
         "tools": tools or [],
         "audio_filename": audio_filename,
         "artifacts": artifacts or [],
+        "sources": sources or [],
         "created_at": now,
     }
 
@@ -426,6 +434,7 @@ def list_chat_messages(limit: int = 50) -> list[dict[str, Any]]:
         d = dict(r)
         d["tools"] = json.loads(d.pop("tools_json", "[]") or "[]")
         d["artifacts"] = json.loads(d.pop("artifacts_json", "[]") or "[]")
+        d["sources"] = json.loads(d.pop("sources_json", "[]") or "[]")
         out.append(d)
     return out
 

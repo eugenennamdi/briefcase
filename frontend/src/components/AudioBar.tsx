@@ -43,7 +43,7 @@ export function AudioBar({ src, label, compact = false }: AudioBarProps) {
 
   return (
     <div
-      className={`flex items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] ${
+      className={`flex items-center gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] ${
         compact ? "px-2.5 py-1.5" : "px-3 py-2"
       }`}
     >
@@ -75,6 +75,19 @@ export function AudioBar({ src, label, compact = false }: AudioBarProps) {
         <span className="hidden shrink-0 text-xs font-medium text-[var(--text-primary)] sm:inline">
           {label}
         </span>
+      )}
+
+      {/* Subtle Apple Voice Memos equalizer while playing */}
+      {playing && (
+        <div className="flex h-3.5 items-end gap-[2px]" aria-hidden="true">
+          {[0, 140, 280, 90].map((delay, i) => (
+            <span
+              key={i}
+              className="eq-bar h-full w-[2px] rounded-full bg-[var(--accent-solid)]"
+              style={{ animationDelay: `${delay}ms` }}
+            />
+          ))}
+        </div>
       )}
 
       <div

@@ -261,3 +261,96 @@ def normalize_audio_mp3(raw_mp3: bytes, output_path: Path) -> Path:
             return output_path
     tmp_path.replace(output_path)
     return output_path
+
+
+def generate_formal_pdf(
+    *,
+    filename: str,
+    title: str,
+    subtitle: str,
+    body_paragraphs: list[str],
+    footer_note: str = "Prepared privately by Briefcase",
+) -> Path:
+    """Render a crisp, editorial formal PDF (letters, notices, reports) inside the Sprite."""
+    import textwrap
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    db.ensure_dirs()
+    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(filename).name)
+    if not safe_name.lower().endswith(".pdf"):
+        safe_name += ".pdf"
+    out_path = db.ARTIFACTS_DIR / safe_name
+
+    fig = plt.figure(figsize=(8.5, 11.0), facecolor="white")
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
+
+    # Subtle cobalt editorial accent bar at top
+    ax.plot([0.09, 0.16], [0.935, 0.935], color="#0064E0", linewidth=3.0, solid_capstyle="round")
+    ax.text(
+        0.09,
+        0.905,
+        title,
+        fontsize=17,
+        fontweight="bold",
+        color="#0A0A0A",
+        family="sans-serif",
+        parse_math=False,
+    )
+    if subtitle:
+        ax.text(
+            0.09,
+            0.878,
+            subtitle,
+            fontsize=10,
+            color="#5C6370",
+            family="sans-serif",
+            parse_math=False,
+        )
+    ax.plot([0.09, 0.91], [0.858, 0.858], color="#E5E7EB", linewidth=0.9)
+
+    y = 0.822
+    for para in body_paragraphs:
+        if not para.strip():
+            y -= 0.018
+            continue
+        is_heading = para.startswith("## ")
+        text = para[3:].strip() if is_heading else para.strip()
+        wrapped = textwrap.wrap(text, width=78 if not is_heading else 62)
+        for line in wrapped:
+            if y < 0.09:
+                break
+            ax.text(
+                0.09,
+                y,
+                line,
+                fontsize=11.2 if is_heading else 10.2,
+                fontweight="bold" if is_heading else "normal",
+                color="#0A0A0A" if is_heading else "#1F2937",
+                family="sans-serif",
+                parse_math=False,
+            )
+            y -= 0.024 if is_heading else 0.021
+        y -= 0.014
+
+    ax.plot([0.09, 0.91], [0.068, 0.068], color="#E5E7EB", linewidth=0.7)
+    ax.text(
+        0.09,
+        0.048,
+        footer_note,
+        fontsize=8.5,
+        color="#8C93A0",
+        family="sans-serif",
+        parse_math=False,
+    )
+
+    with PdfPages(str(out_path)) as pdf:
+        pdf.savefig(fig, facecolor="white")
+    plt.close(fig)
+    return out_path

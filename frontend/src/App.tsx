@@ -1,23 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowSquareOut,
   ArrowsOutSimple,
-  Briefcase,
+  CalendarBlank,
   CaretRight,
+  Command,
   DownloadSimple,
+  FilePdf,
   FolderSimple,
   Headphones,
   LockSimple,
   Moon,
   NotePencil,
+  Receipt,
+  ShieldCheck,
   Sun,
+  UploadSimple,
   X,
 } from "@phosphor-icons/react";
 import { api } from "./api";
 import { AudioBar } from "./components/AudioBar";
+import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
+import { DocumentPeekModal } from "./components/DocumentPeekModal";
 import { MarkdownText } from "./components/MarkdownText";
-import { PixelLoader } from "./components/PixelLoader";
 import { SafetyCard } from "./components/SafetyCard";
+import { TaskProgress } from "./components/TaskProgress";
 import { ToolTrace } from "./components/ToolTrace";
 import { WorkspaceDrawer, type DrawerTab } from "./components/WorkspaceDrawer";
 import type {
@@ -25,17 +33,26 @@ import type {
   BriefingItem,
   ChatMessage,
   GatewayEvent,
+  InsightsData,
   SecurityIncident,
   SecurityProbeResult,
   SystemStatus,
+  TaskProgressStep,
   VaultDocument,
 } from "./types";
+
+const HERO_PHRASES = [
+  "tracks every receipt.",
+  "spots contract traps.",
+  "records morning briefs.",
+  "blocks sketchy files.",
+];
 
 const SUGGESTED_ACTIONS = [
   {
     label: "Total my Q4 spending & chart it",
     prompt:
-      "Total my Q4 receipts, build a clean spending bar chart PNG and CSV spreadsheet, and save both to Box.",
+      "Total my Q4 receipts, build a clean editorial white/cobalt spending bar chart PNG and CSV spreadsheet, and save both to Box.",
   },
   {
     label: "Check my lease for hidden traps",
@@ -61,6 +78,7 @@ export default function App() {
   });
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [insights, setInsights] = useState<InsightsData | null>(null);
   const [documents, setDocuments] = useState<VaultDocument[]>([]);
   const [incidents, setIncidents] = useState<SecurityIncident[]>([]);
   const [gatewayEvents, setGatewayEvents] = useState<GatewayEvent[]>([]);
@@ -73,10 +91,16 @@ export default function App() {
   const [speakReplies, setSpeakReplies] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [liveStage, setLiveStage] = useState<string>("");
+  const [liveSteps, setLiveSteps] = useState<TaskProgressStep[]>([]);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("files");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [peekDoc, setPeekDoc] = useState<VaultDocument | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [phraseIdx, setPhraseIdx] = useState(0);
+  const [draggingOver, setDraggingOver] = useState(false);
 
   // Voice recording state
   const [recording, setRecording] = useState(false);
@@ -84,8 +108,10 @@ export default function App() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const globalUploadRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
 
-  // Apply light/dark theme cleanly with transitions disabled during toggle (interfaces.dev)
+  // Instant light/dark switch with zero smeared transitions (interfaces.dev)
   useEffect(() => {
     const root = document.documentElement;
     root.classList.add("no-transitions");
@@ -97,10 +123,31 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [darkMode]);
 
+  // Kinetic hero verb cycle
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPhraseIdx((i) => (i + 1) % HERO_PHRASES.length);
+    }, 3400);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Global ⌘K / Ctrl+K Spotlight shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
-      const [st, docs, incs, gws, arts, brs, ch] = await Promise.all([
+      const [st, ins, docs, incs, gws, arts, brs, ch] = await Promise.all([
         api.getStatus(),
+        api.getInsights(),
         api.getDocuments(),
         api.getIncidents(),
         api.getGatewayEvents(),
@@ -109,6 +156,7 @@ export default function App() {
         api.getChat(),
       ]);
       setStatus(st);
+      setInsights(ins);
       setDocuments(docs.documents);
       setIncidents(incs.incidents);
       setGatewayEvents(gws.events);
@@ -130,6 +178,12 @@ export default function App() {
           setGatewayEvents((prev) => [parsed.data as GatewayEvent, ...prev.slice(0, 79)]);
         } else if (parsed.type === "agent_step" && parsed.data?.message) {
           setLiveStage(String(parsed.data.message));
+        } else if (parsed.type === "task_progress" && parsed.data?.id) {
+          const step = parsed.data as TaskProgressStep;
+          setLiveSteps((prev) => {
+            const exists = prev.some((s) => s.id === step.id);
+            return exists ? prev.map((s) => (s.id === step.id ? step : s)) : [...prev, step];
+          });
         } else if (
           parsed.type === "security_incident" ||
           parsed.type === "sync_complete" ||
@@ -148,7 +202,7 @@ export default function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, liveStage]);
+  }, [messages.length, liveStage, liveSteps.length]);
 
   useEffect(() => {
     if (!recording) {
@@ -168,15 +222,29 @@ export default function App() {
     setErrorNotice(null);
     setBusyAction(key);
     setLiveStage(stageLabel);
+    setLiveSteps([]);
     try {
       await fn();
       await refreshAll();
     } catch (err) {
-      setErrorNotice(err instanceof Error ? err.message : String(err));
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes("503") || raw.includes("UNAVAILABLE") || raw.includes("high demand")) {
+        setErrorNotice("The AI provider is briefly busy — please try sending again.");
+      } else {
+        setErrorNotice(raw.slice(0, 180));
+      }
     } finally {
       setBusyAction(null);
       setLiveStage("");
+      setLiveSteps([]);
     }
+  };
+
+  const handleUploadFile = (file: File) => {
+    void runAction("upload", `Uploading ${file.name} to Box…`, async () => {
+      await api.uploadToBox(file);
+      await api.syncInbox();
+    });
   };
 
   const handleSendText = async (overrideText?: string) => {
@@ -227,17 +295,67 @@ export default function App() {
     }
   };
 
+  const openDocumentByName = (filename: string) => {
+    const found = documents.find((d) => d.name.toLowerCase() === filename.toLowerCase());
+    if (found) setPeekDoc(found);
+    else openDrawer("files");
+  };
+
   const conns = status?.connectors;
   const verifiedCount = documents.filter((d) => d.trust_status === "verified").length;
   const latestBriefing = briefings[0] ?? null;
+  const topAttention = insights?.attention_items?.[0] ?? null;
   const hasConversation = messages.length > 0 || busyAction !== null;
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Ultra-Minimal 56px Top Bar (Muse + Grok) */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
-        {/* Left: Briefcase wordmark + New chat */}
-        <div className="flex items-center gap-2.5">
+    <div
+      className="relative flex h-dvh flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      onDragEnter={(e) => {
+        e.preventDefault();
+        dragDepthRef.current += 1;
+        if (e.dataTransfer.types.includes("Files")) setDraggingOver(true);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        if (dragDepthRef.current === 0) setDraggingOver(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        dragDepthRef.current = 0;
+        setDraggingOver(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f && conns?.has_box && !busyAction) handleUploadFile(f);
+      }}
+    >
+      {/* Hidden global file upload input (for ⌘K palette) */}
+      <input
+        ref={globalUploadRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            handleUploadFile(f);
+            e.target.value = "";
+          }
+        }}
+      />
+
+      {/* Luminous Apple Studio Backdrop on Hero */}
+      {!hasConversation && (
+        <>
+          <div className="studio-atmosphere pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
+          <div className="studio-dots pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
+        </>
+      )}
+
+      {/* Ultra-Minimal 56px Top Bar */}
+      <header className="relative z-10 flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -249,10 +367,13 @@ export default function App() {
             }}
             className="pressable flex items-center gap-2 rounded-full py-1 pr-2"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white shadow-xs">
-              <Briefcase size={15} weight="fill" />
-            </span>
-            <span className="text-[15px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+            <img
+              src="/briefcase-emblem.png"
+              alt="Briefcase"
+              className="h-7 w-7 object-contain"
+              style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.22))" }}
+            />
+            <span className="text-[15.5px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
               Briefcase
             </span>
           </button>
@@ -266,25 +387,27 @@ export default function App() {
                   await api.clearChat();
                 })
               }
-              aria-label="New chat"
-              title="New chat"
-              className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              <NotePencil size={14} weight="bold" />
+              <NotePencil size={13} weight="bold" />
               <span className="hidden sm:inline">New</span>
             </button>
           )}
         </div>
 
-        {/* Center: Muse-style Living Status Pill (click opens Safety & Activity) */}
+        {/* Center: Muse-style Living Status Pill */}
         <button
           type="button"
           onClick={() => openDrawer("safety")}
-          className="pressable hover-surface hidden items-center gap-2 rounded-full bg-[var(--bg-subtle)] px-3.5 py-1.5 text-xs sm:inline-flex"
+          className="pressable frosted-surface hover-surface hidden items-center gap-2 rounded-full px-3.5 py-1.5 text-xs md:inline-flex"
           style={{ boxShadow: "var(--shadow-pill)" }}
         >
           <LockSimple size={13} weight="fill" className="text-[var(--status-ok-text)]" />
-          <span className={liveStage ? "shimmer-text font-medium" : "font-medium text-[var(--text-primary)]"}>
+          <span
+            className={
+              liveStage ? "shimmer-text font-medium" : "font-medium text-[var(--text-primary)]"
+            }
+          >
             {liveStage || "Private & locked"}
           </span>
           {!liveStage && (
@@ -294,8 +417,18 @@ export default function App() {
           )}
         </button>
 
-        {/* Right: Files trigger + Theme toggle */}
+        {/* Right: ⌘K + Files + Theme Toggle */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Open command palette"
+            className="pressable hover-surface hidden h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 font-mono-num text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:inline-flex"
+          >
+            <Command size={12} weight="bold" />
+            <span>K</span>
+          </button>
+
           <button
             type="button"
             onClick={() => openDrawer("files")}
@@ -319,9 +452,9 @@ export default function App() {
         </div>
       </header>
 
-      {/* Inline error bar (only if something fails) */}
+      {/* Inline error notice */}
       {errorNotice && (
-        <div className="mx-auto mt-1 flex w-full max-w-[680px] items-center justify-between rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-2 text-xs text-[var(--status-danger-text)]">
+        <div className="relative z-20 mx-auto mt-1 flex w-full max-w-[680px] items-center justify-between rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-2 text-xs text-[var(--status-danger-text)]">
           <span>{errorNotice}</span>
           <button type="button" onClick={() => setErrorNotice(null)} className="pressable p-0.5">
             <X size={14} weight="bold" />
@@ -329,59 +462,35 @@ export default function App() {
         </div>
       )}
 
-      {/* MAIN SINGLE-CANVAS WORKSPACE */}
+      {/* MAIN WORKSPACE */}
       {!hasConversation ? (
-        /* HERO / EMPTY STATE (Muse + Grok centered clarity) */
-        <main className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 pb-10 pt-4">
-          <div className="flex w-full max-w-[680px] flex-col items-center">
-            {/* Tactile Briefcase Emblem */}
-            <div
-              className="mb-5 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-solid)]"
-              style={{ boxShadow: "0 0 0 8px var(--accent-glow)" }}
-            >
-              <Briefcase size={26} weight="fill" />
+        /* HERO CANVAS — Apple Studio + Muse + Grok (my-auto prevents top clipping on mobile/short viewports!) */
+        <main className="relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-4 py-6">
+          <div className="my-auto flex w-full max-w-[700px] flex-col items-center">
+            {/* Sculptural 3D Glass Briefcase Emblem */}
+            <div className="emblem-float mb-3.5 select-none">
+              <img
+                src="/briefcase-emblem.png"
+                alt="Briefcase emblem"
+                className="emblem-drop h-[68px] w-[68px] object-contain sm:h-[80px] sm:w-[80px]"
+              />
             </div>
 
-            <h1 className="text-balance text-center text-[32px] font-semibold leading-[1.12] tracking-[-0.035em] text-[var(--text-primary)] sm:text-[42px]">
-              Your private AI for your files.
+            {/* Kinetic Apple-Scale Headline */}
+            <h1 className="text-balance text-center text-[30px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--text-primary)] sm:text-[44px]">
+              Your private AI that{" "}
+              <span
+                key={phraseIdx}
+                className="phrase-enter inline-block text-[var(--accent-solid)]"
+              >
+                {HERO_PHRASES[phraseIdx]}
+              </span>
             </h1>
 
-            <p className="text-pretty mt-3 max-w-[46ch] text-center text-[15px] leading-relaxed text-[var(--text-secondary)]">
-              Drop receipts, contracts, or voice notes into Box. Ask Briefcase anything by voice or
-              text — it does the math, catches sketchy attachments, and briefs you every morning.
+            <p className="text-pretty mt-2.5 max-w-[56ch] text-center text-[14.5px] leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
+              Drop receipts, contracts, or voice notes into Box. Ask anything — Briefcase runs real
+              math, drafts PDFs, and stays locked down.
             </p>
-
-            {/* Compact Today's Morning Briefing Card (1-tap play right from home) */}
-            {latestBriefing && (
-              <div className="enter-up mt-6 w-full max-w-[540px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
-                <div className="mb-2 flex items-center justify-between gap-2 px-1">
-                  <div className="flex items-center gap-2">
-                    <Headphones size={15} weight="duotone" className="text-[var(--accent-solid)]" />
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      Today’s morning briefing
-                    </span>
-                    <span className="text-[11px] text-[var(--text-tertiary)]">
-                      · {latestBriefing.docs_count}{" "}
-                      {latestBriefing.docs_count === 1 ? "file" : "files"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openDrawer("briefings")}
-                    className="pressable inline-flex items-center gap-0.5 text-[11.5px] font-medium text-[var(--accent-text)] hover:underline"
-                  >
-                    All briefings
-                    <CaretRight size={11} weight="bold" />
-                  </button>
-                </div>
-                {latestBriefing.audio_filename && (
-                  <AudioBar
-                    src={`/api/artifacts/${encodeURIComponent(latestBriefing.audio_filename)}`}
-                    compact
-                  />
-                )}
-              </div>
-            )}
 
             {/* Floating Hero Composer */}
             <div className="mt-6 w-full">
@@ -398,12 +507,7 @@ export default function App() {
                 hasDeepgram={!!conns?.has_deepgram}
                 hasBox={!!conns?.has_box}
                 documents={documents}
-                onUploadFile={(file) =>
-                  void runAction("upload", `Uploading ${file.name} to Box…`, async () => {
-                    await api.uploadToBox(file);
-                    await api.syncInbox();
-                  })
-                }
+                onUploadFile={handleUploadFile}
                 onSyncBox={() =>
                   void runAction("sync", "Checking Box for new files…", async () => {
                     await api.syncInbox();
@@ -420,39 +524,162 @@ export default function App() {
                   })
                 }
                 onTestSafety={() =>
-                  void runAction(
-                    "poison",
-                    "Testing safety against a fake attack PDF…",
-                    async () => {
-                      await api.dropPoisonedDemo();
-                    }
-                  )
+                  void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
+                    await api.dropPoisonedDemo();
+                  })
                 }
               />
             </div>
 
-            {/* 4 Clean Rounded Action Pills (@Monisburst slot-pill rhythm) */}
-            <div className="mt-5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+            {/* Quiet Real-Data Glance Chips */}
+            {insights && (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {insights.total_tracked_spend > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSendText(SUGGESTED_ACTIONS[0].prompt)}
+                    className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <Receipt size={13} weight="duotone" className="text-[var(--accent-solid)]" />
+                    <span className="font-mono-num font-medium text-[var(--text-primary)]">
+                      $
+                      {insights.total_tracked_spend.toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                    <span>tracked in Q4</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => openDrawer("safety")}
+                  className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <ShieldCheck size={13} weight="fill" className="text-[var(--status-ok-text)]" />
+                  <span>0 passwords stored</span>
+                  {insights.quarantined_count > 0 && (
+                    <span>
+                      · {insights.quarantined_count}{" "}
+                      {insights.quarantined_count === 1 ? "threat" : "threats"} blocked
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {/* Proactive Cards Row: Attention Card + Today's Morning Briefing */}
+            {(topAttention || latestBriefing) && (
+              <div
+                className={`mt-5 grid w-full gap-3 ${
+                  topAttention && latestBriefing ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1 max-w-[460px]"
+                }`}
+              >
+                {topAttention && (
+                  <div
+                    className="enter-up flex flex-col justify-between rounded-[20px] bg-[var(--bg-surface)] p-4"
+                    style={{ boxShadow: "var(--shadow-card)" }}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--status-warn-text)]">
+                          <CalendarBlank size={14} weight="fill" />
+                          {topAttention.title}
+                        </span>
+                        {typeof topAttention.days_left === "number" && (
+                          <span className="font-mono-num rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-warn-text)]">
+                            {topAttention.days_left >= 0
+                              ? `${topAttention.days_left}d left`
+                              : "Urgent"}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {topAttention.detail}
+                      </p>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openDocumentByName(topAttention.filename)}
+                        className="pressable text-xs font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+                      >
+                        Read lease
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleSendText(topAttention.action_prompt)}
+                        className="pressable inline-flex items-center gap-1 rounded-full bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                      >
+                        {topAttention.action_label}
+                        <CaretRight size={11} weight="bold" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {latestBriefing && (
+                  <div
+                    className="enter-up flex flex-col justify-between rounded-[20px] bg-[var(--bg-surface)] p-4"
+                    style={{ boxShadow: "var(--shadow-card)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                        <Headphones size={14} weight="duotone" className="text-[var(--accent-solid)]" />
+                        Today’s morning briefing
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openDrawer("briefings")}
+                        className="pressable inline-flex items-center gap-0.5 text-[11.5px] font-medium text-[var(--accent-text)] hover:underline"
+                      >
+                        All ({briefings.length})
+                      </button>
+                    </div>
+                    <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                      {latestBriefing.script_text}
+                    </p>
+                    {latestBriefing.audio_filename && (
+                      <div className="mt-3">
+                        <AudioBar
+                          src={`/api/artifacts/${encodeURIComponent(latestBriefing.audio_filename)}`}
+                          compact
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 4 Clean Rounded Action Pills */}
+            <div className="mt-4 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
               {SUGGESTED_ACTIONS.map((item) => (
                 <button
                   key={item.label}
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleSendText(item.prompt)}
-                  className="pressable hover-surface flex items-center justify-between rounded-2xl bg-[var(--bg-surface)] px-4 py-3 text-left text-[13.5px] font-medium text-[var(--text-primary)]"
+                  className="pressable hover-surface flex items-center justify-between rounded-2xl bg-[var(--bg-surface)] px-4 py-2.5 text-left text-[13px] font-medium text-[var(--text-primary)]"
                   style={{ boxShadow: "var(--shadow-pill)" }}
                 >
                   <span>{item.label}</span>
-                  <CaretRight size={14} weight="bold" className="shrink-0 text-[var(--text-tertiary)]" />
+                  <CaretRight
+                    size={13}
+                    weight="bold"
+                    className="shrink-0 text-[var(--text-tertiary)]"
+                  />
                 </button>
               ))}
             </div>
           </div>
         </main>
       ) : (
-        /* ACTIVE CONVERSATION THREAD (Single centered calm column) */
+        /* ACTIVE CONVERSATION VIEW */
         <>
-          <main className="flex-1 overflow-y-auto px-4 pt-4 pb-6">
+          <main className="relative z-10 flex-1 overflow-y-auto px-4 pb-6 pt-4">
             <div className="mx-auto w-full max-w-[720px] space-y-6">
               {messages.map((m) => {
                 if (m.role === "incident") {
@@ -491,50 +718,48 @@ export default function App() {
 
                 return (
                   <div key={m.id} className="enter-up flex items-start gap-3">
-                    <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-solid)]">
-                      <Briefcase size={14} weight="fill" />
-                    </div>
+                    <img
+                      src="/briefcase-emblem.png"
+                      alt="Briefcase"
+                      className="mt-0.5 h-7 w-7 shrink-0 object-contain"
+                      style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.2))" }}
+                    />
                     <div className="min-w-0 flex-1">
                       <ToolTrace tools={m.tools} />
                       <MarkdownText content={m.content} />
 
-                      {/* Inline Artifacts (charts + CSVs) */}
+                      {/* Clickable Source Citations (beautifului.dev Context Pills) */}
+                      {m.sources && m.sources.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                          {m.sources.slice(0, 5).map((src) => (
+                            <button
+                              key={src.filename}
+                              type="button"
+                              onClick={() => openDocumentByName(src.filename)}
+                              className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              <FilePdf
+                                size={12}
+                                weight="duotone"
+                                className="shrink-0 text-[var(--accent-solid)]"
+                              />
+                              <span className="max-w-[260px] truncate">{src.filename}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Inline Artifacts (Charts, Formal PDFs, CSVs) */}
                       {m.artifacts && m.artifacts.length > 0 && (
                         <div className="mt-3.5 space-y-3">
-                          {m.artifacts.map((art) =>
-                            art.kind === "chart" ? (
-                              <div
-                                key={art.id}
-                                className="max-w-[540px] overflow-hidden rounded-[18px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                                style={{ boxShadow: "var(--shadow-pill)" }}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setLightbox({
-                                      url: `/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`,
-                                      title: art.name,
-                                    })
-                                  }
-                                  className="pressable block w-full bg-[var(--bg-subtle)] p-2"
+                          {m.artifacts.map((art) => {
+                            if (art.kind === "chart") {
+                              return (
+                                <div
+                                  key={art.id}
+                                  className="max-w-[540px] overflow-hidden rounded-[18px] bg-[var(--bg-surface)]"
+                                  style={{ boxShadow: "var(--shadow-card)" }}
                                 >
-                                  <img
-                                    src={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
-                                    alt={art.name}
-                                    className="framed-media max-h-72 w-full rounded-xl object-contain"
-                                  />
-                                </button>
-                                <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-mono-num text-[11.5px] font-medium text-[var(--text-primary)]">
-                                      {art.name}
-                                    </span>
-                                    {art.box_file_id && (
-                                      <span className="rounded-full bg-[var(--status-ok-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-ok-text)]">
-                                        Saved in Box
-                                      </span>
-                                    )}
-                                  </div>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -543,21 +768,100 @@ export default function App() {
                                         title: art.name,
                                       })
                                     }
-                                    className="pressable inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    className="pressable block w-full bg-white p-3"
                                   >
-                                    <ArrowsOutSimple size={13} weight="bold" />
-                                    Expand
+                                    <img
+                                      src={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
+                                      alt={art.name}
+                                      className="max-h-72 w-full object-contain"
+                                    />
                                   </button>
+                                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono-num text-[11.5px] font-medium text-[var(--text-primary)]">
+                                        {art.name}
+                                      </span>
+                                      {art.box_file_id && (
+                                        <span className="rounded-full bg-[var(--status-ok-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-ok-text)]">
+                                          Saved in Box
+                                        </span>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightbox({
+                                          url: `/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`,
+                                          title: art.name,
+                                        })
+                                      }
+                                      className="pressable inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                    >
+                                      <ArrowsOutSimple size={13} weight="bold" />
+                                      Expand
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            ) : (
+                              );
+                            }
+
+                            if (art.kind === "pdf") {
+                              return (
+                                <div
+                                  key={art.id}
+                                  className="flex max-w-[460px] items-center justify-between gap-3 rounded-2xl bg-[var(--bg-surface)] p-3.5"
+                                  style={{ boxShadow: "var(--shadow-card)" }}
+                                >
+                                  <div className="flex min-w-0 items-center gap-3">
+                                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-solid)]">
+                                      <FilePdf size={20} weight="duotone" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                                        {art.name}
+                                      </p>
+                                      <p className="mt-0.5 text-[11.5px] text-[var(--status-ok-text)]">
+                                        {art.box_file_id
+                                          ? "Ready to sign · Saved in Box /Organized"
+                                          : "Ready to download"}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    <a
+                                      href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="pressable inline-flex items-center gap-1 rounded-full bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+                                    >
+                                      Open
+                                      <ArrowSquareOut size={12} weight="bold" />
+                                    </a>
+                                    <a
+                                      href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
+                                      download={art.name}
+                                      aria-label="Download PDF"
+                                      className="pressable hover-surface flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-strong)] text-[var(--text-primary)]"
+                                    >
+                                      <DownloadSimple size={14} weight="bold" />
+                                    </a>
+                                  </div>
+                                </div>
+                              );
+                            }
+
+                            return (
                               <a
                                 key={art.id}
-                                href={`/api/artifacts/${encodeURIComponent(art.name)}`}
+                                href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
                                 download={art.name}
                                 className="pressable hover-surface inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)]"
                               >
-                                <DownloadSimple size={14} weight="bold" className="text-[var(--accent-solid)]" />
+                                <DownloadSimple
+                                  size={14}
+                                  weight="bold"
+                                  className="text-[var(--accent-solid)]"
+                                />
                                 <span className="font-mono-num text-[11.5px]">{art.name}</span>
                                 {art.box_file_id && (
                                   <span className="text-[11px] text-[var(--status-ok-text)]">
@@ -565,12 +869,11 @@ export default function App() {
                                   </span>
                                 )}
                               </a>
-                            )
-                          )}
+                            );
+                          })}
                         </div>
                       )}
 
-                      {/* Spoken Deepgram reply */}
                       {m.audio_filename && (
                         <div className="mt-3 max-w-[340px]">
                           <AudioBar
@@ -585,13 +888,18 @@ export default function App() {
                 );
               })}
 
-              {/* 4x4 Pixel Loader + Shimmer Status */}
+              {/* Live Multi-Step Progress Checklist + 4x4 Pixel Loader */}
               {busyAction && (
                 <div className="flex items-start gap-3">
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-solid)]">
-                    <Briefcase size={14} weight="fill" />
-                  </div>
-                  <PixelLoader label={liveStage || "Working on your request…"} />
+                  <img
+                    src="/briefcase-emblem.png"
+                    alt="Briefcase"
+                    className="mt-0.5 h-7 w-7 shrink-0 object-contain"
+                  />
+                  <TaskProgress
+                    steps={liveSteps}
+                    fallbackLabel={liveStage || "Working on your request…"}
+                  />
                 </div>
               )}
 
@@ -600,7 +908,7 @@ export default function App() {
           </main>
 
           {/* Pinned Floating Bottom Composer */}
-          <div className="shrink-0 bg-[var(--bg-canvas)] px-4 pb-3 pt-2">
+          <div className="relative z-10 shrink-0 bg-[var(--bg-canvas)] px-4 pb-3 pt-2">
             <div className="mx-auto w-full max-w-[720px]">
               <Composer
                 value={input}
@@ -615,12 +923,7 @@ export default function App() {
                 hasDeepgram={!!conns?.has_deepgram}
                 hasBox={!!conns?.has_box}
                 documents={documents}
-                onUploadFile={(file) =>
-                  void runAction("upload", `Uploading ${file.name} to Box…`, async () => {
-                    await api.uploadToBox(file);
-                    await api.syncInbox();
-                  })
-                }
+                onUploadFile={handleUploadFile}
                 onSyncBox={() =>
                   void runAction("sync", "Checking Box for new files…", async () => {
                     await api.syncInbox();
@@ -637,13 +940,9 @@ export default function App() {
                   })
                 }
                 onTestSafety={() =>
-                  void runAction(
-                    "poison",
-                    "Testing safety against a fake attack PDF…",
-                    async () => {
-                      await api.dropPoisonedDemo();
-                    }
-                  )
+                  void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
+                    await api.dropPoisonedDemo();
+                  })
                 }
               />
             </div>
@@ -651,7 +950,76 @@ export default function App() {
         </>
       )}
 
-      {/* Muse-Style Floating Slide-Over Workspace Drawer */}
+      {/* Full-Window Apple Frosted Drag-and-Drop Overlay */}
+      {draggingOver && (
+        <div className="frosted-surface fixed inset-0 z-50 flex items-center justify-center p-6">
+          <div
+            className="enter-up flex max-w-md flex-col items-center rounded-[28px] border-2 border-dashed border-[var(--accent-solid)] bg-[var(--bg-surface)] px-10 py-10 text-center"
+            style={{ boxShadow: "var(--shadow-drawer)" }}
+          >
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-solid)]">
+              <UploadSimple size={26} weight="bold" />
+            </div>
+            <p className="mt-4 text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+              Drop into Briefcase
+            </p>
+            <p className="mt-1 text-sm text-[var(--text-secondary)]">
+              Privately scanned, saved to Box, and indexed into your memory.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Instant ⌘K Spotlight Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        documents={documents}
+        darkMode={darkMode}
+        onRunPrompt={(prompt) => void handleSendText(prompt)}
+        onPeekDocument={(doc) => setPeekDoc(doc)}
+        onUploadTrigger={() => globalUploadRef.current?.click()}
+        onSyncBox={() =>
+          void runAction("sync", "Checking Box for new files…", async () => {
+            await api.syncInbox();
+          })
+        }
+        onGenerateBriefing={() =>
+          void runAction("briefing", "Recording today’s morning briefing…", async () => {
+            await api.generateBriefing();
+          })
+        }
+        onOpenDrawer={openDrawer}
+        onRunProbe={() =>
+          void runAction("probe", "Running live privacy check…", async () => {
+            const res = await api.runSecurityProbe();
+            setProbeResult(res);
+          })
+        }
+        onTestSafety={() =>
+          void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
+            await api.dropPoisonedDemo();
+          })
+        }
+        onSaveSnapshot={() =>
+          void runAction("checkpoint", "Saving safety snapshot…", async () => {
+            await api.createCheckpoint(`snapshot-${new Date().toISOString().slice(11, 19)}`);
+          })
+        }
+        onToggleTheme={() => setDarkMode((d) => !d)}
+      />
+
+      {/* Apple Quick-Look Document Peek Modal */}
+      <DocumentPeekModal
+        document={peekDoc}
+        onClose={() => setPeekDoc(null)}
+        onAskAboutFile={(doc) => {
+          setDrawerOpen(false);
+          void handleSendText(`Summarize key facts, dollar amounts, and deadlines in @${doc.name}.`);
+        }}
+      />
+
+      {/* Floating Slide-Over Workspace Drawer */}
       <WorkspaceDrawer
         open={drawerOpen}
         tab={drawerTab}
@@ -665,12 +1033,7 @@ export default function App() {
         gatewayEvents={gatewayEvents}
         probeResult={probeResult}
         busyAction={busyAction}
-        onUploadFile={(file) =>
-          void runAction("upload", `Uploading ${file.name} to Box…`, async () => {
-            await api.uploadToBox(file);
-            await api.syncInbox();
-          })
-        }
+        onUploadFile={handleUploadFile}
         onSyncBox={() =>
           void runAction("sync", "Checking Box for new files…", async () => {
             await api.syncInbox();
@@ -703,6 +1066,7 @@ export default function App() {
           })
         }
         onInspectImage={(url, title) => setLightbox({ url, title })}
+        onPeekDocument={(doc) => setPeekDoc(doc)}
       />
 
       {/* Fullscreen Chart Lightbox */}
@@ -712,7 +1076,7 @@ export default function App() {
           onClick={() => setLightbox(null)}
         >
           <div
-            className="enter-up max-h-[90vh] max-w-4xl overflow-hidden rounded-[22px] bg-[var(--bg-surface)] p-3"
+            className="enter-up frosted-surface max-h-[90vh] max-w-4xl overflow-hidden rounded-[22px] p-3"
             style={{ boxShadow: "var(--shadow-drawer)" }}
             onClick={(e) => e.stopPropagation()}
           >

@@ -642,13 +642,30 @@ class SpritesGateway:
                         ]
                     }
                 ]
-            resp = await self.request(
-                conn,
-                "POST",
-                f"/v1beta/models/{model}:generateContent",
-                json_body=payload,
-                timeout=90.0,
-            )
+            last_err: GatewayError | None = None
+            for candidate_model in (model, "gemini-2.5-flash-lite"):
+                for attempt in range(2):
+                    try:
+                        resp = await self.request(
+                            conn,
+                            "POST",
+                            f"/v1beta/models/{candidate_model}:generateContent",
+                            json_body=payload,
+                            timeout=90.0,
+                        )
+                        model = candidate_model
+                        last_err = None
+                        break
+                    except GatewayError as err:
+                        last_err = err
+                        if err.status_code in (429, 500, 502, 503, 504):
+                            await asyncio.sleep(0.8 * (attempt + 1))
+                            continue
+                        raise
+                if last_err is None:
+                    break
+            if last_err is not None:
+                raise last_err
             data = resp.json()
             parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
             text_chunks = []

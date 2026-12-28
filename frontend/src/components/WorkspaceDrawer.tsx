@@ -50,6 +50,7 @@ interface WorkspaceDrawerProps {
   onRestoreCheckpoint: (id: string) => void;
   onTestSafety: () => void;
   onInspectImage: (url: string, title: string) => void;
+  onPeekDocument: (doc: VaultDocument) => void;
 }
 
 export function WorkspaceDrawer({
@@ -73,6 +74,7 @@ export function WorkspaceDrawer({
   onRestoreCheckpoint,
   onTestSafety,
   onInspectImage,
+  onPeekDocument,
 }: WorkspaceDrawerProps) {
   const [fileFilter, setFileFilter] = useState<"ready" | "created" | "blocked">("ready");
   const [logMode, setLogMode] = useState<"gateway" | "network">("gateway");
@@ -113,7 +115,7 @@ export function WorkspaceDrawer({
       onClick={onClose}
     >
       <aside
-        className="enter-drawer flex h-full w-full max-w-[430px] flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)]"
+        className="enter-drawer frosted-surface flex h-full w-full max-w-[430px] flex-col overflow-hidden rounded-[22px]"
         style={{ boxShadow: "var(--shadow-drawer)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -209,7 +211,8 @@ export function WorkspaceDrawer({
                     readyDocs.map((doc) => (
                       <article
                         key={doc.id}
-                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5"
+                        onClick={() => onPeekDocument(doc)}
+                        className="pressable hover-surface cursor-pointer rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex min-w-0 items-start gap-2.5">
@@ -270,6 +273,8 @@ export function WorkspaceDrawer({
                               <ChartBar size={15} weight="duotone" className="shrink-0 text-[var(--accent-solid)]" />
                             ) : art.kind === "audio" ? (
                               <Headphones size={15} weight="duotone" className="shrink-0 text-[var(--accent-solid)]" />
+                            ) : art.kind === "pdf" ? (
+                              <FilePdf size={15} weight="duotone" className="shrink-0 text-[var(--accent-solid)]" />
                             ) : (
                               <FileCsv size={15} weight="duotone" className="shrink-0 text-[var(--accent-solid)]" />
                             )}
@@ -293,7 +298,7 @@ export function WorkspaceDrawer({
                                 art.name
                               )
                             }
-                            className="pressable framed-media mt-2.5 block w-full overflow-hidden rounded-xl bg-[var(--bg-surface)]"
+                            className="pressable framed-media mt-2.5 block w-full overflow-hidden rounded-xl bg-white p-2"
                           >
                             <img
                               src={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
@@ -312,15 +317,27 @@ export function WorkspaceDrawer({
                           </div>
                         )}
 
-                        {(art.kind === "csv" || art.kind === "report") && (
-                          <a
-                            href={`/api/artifacts/${encodeURIComponent(art.name)}`}
-                            download={art.name}
-                            className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-text)] hover:underline"
-                          >
-                            <DownloadSimple size={14} weight="bold" />
-                            Download file
-                          </a>
+                        {(art.kind === "csv" || art.kind === "report" || art.kind === "pdf") && (
+                          <div className="mt-2 flex items-center gap-3">
+                            {art.kind === "pdf" && (
+                              <a
+                                href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-text)] hover:underline"
+                              >
+                                Open PDF
+                              </a>
+                            )}
+                            <a
+                              href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
+                              download={art.name}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              <DownloadSimple size={14} weight="bold" />
+                              Download
+                            </a>
+                          </div>
                         )}
                       </article>
                     ))

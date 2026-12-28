@@ -15,6 +15,8 @@ function describeTool(tool: ToolEntry): string {
       return "Reviewed your synced Box documents";
     case "run_python_analysis":
       return "Ran calculations and generated visuals";
+    case "create_pdf_document":
+      return "Typeset formal PDF and saved to Box";
     case "sync_box_inbox":
       return "Synced new files from Box";
     case "run_security_audit":

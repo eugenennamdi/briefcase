@@ -4,7 +4,15 @@
 
 **Live App:** https://briefcase-capbf.sprites.app
 
-Drop receipts, contracts, PDFs, or voice notes into Box. Ask Briefcase anything by voice or text — it reads your files, runs real math and builds charts & spreadsheets, catches sketchy prompt-injection attachments, and records a 60-second audio briefing every morning.
+Drop receipts, contracts, PDFs, or voice notes into Box. Ask Briefcase anything by voice or text — it reads your files, runs real math and builds charts & spreadsheets, drafts ready-to-sign formal PDFs (like a lease non-renewal notice), catches sketchy prompt-injection attachments, and records a 60-second audio briefing every morning.
+
+| Light Studio | Dark Studio |
+| --- | --- |
+| ![Briefcase Light Studio](docs/screenshots/hero-light.png) | ![Briefcase Dark Studio](docs/screenshots/hero-dark.png) |
+
+| 1-Click Formal PDF Drafting & Citations | Instant `⌘K` Spotlight Palette |
+| --- | --- |
+| ![Formal PDF Flow](docs/screenshots/pdf-flow.png) | ![Spotlight Command Palette](docs/screenshots/spotlight.png) |
 
 ---
 

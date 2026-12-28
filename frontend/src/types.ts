@@ -120,11 +120,45 @@ export interface SecurityIncident {
 export interface ArtifactItem {
   id: number;
   name: string;
-  kind: "chart" | "csv" | "report" | "audio";
+  kind: "chart" | "csv" | "pdf" | "report" | "audio";
   local_path: string;
   box_file_id: string;
   description: string;
   created_at: number;
+}
+
+export interface SourceCitation {
+  filename: string;
+  category?: string;
+  summary?: string;
+  score?: number | null;
+}
+
+export interface AttentionItem {
+  id: string;
+  kind: "deadline" | "security";
+  filename: string;
+  title: string;
+  detail: string;
+  due_date?: string;
+  days_left?: number | null;
+  action_label: string;
+  action_prompt: string;
+}
+
+export interface InsightsData {
+  total_tracked_spend: number;
+  spend_by_category: Array<{ category: string; total: number; count: number }>;
+  verified_count: number;
+  quarantined_count: number;
+  attention_items: AttentionItem[];
+}
+
+export interface TaskProgressStep {
+  id: string;
+  label: string;
+  status: "running" | "done" | "error";
+  elapsed_ms?: number;
 }
 
 export interface BriefingItem {
@@ -145,6 +179,7 @@ export interface ChatMessage {
   tools: Array<{ name: string; args: Record<string, unknown>; result_preview: string }>;
   audio_filename: string;
   artifacts: ArtifactItem[];
+  sources?: SourceCitation[];
   created_at: number;
 }
 

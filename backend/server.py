@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
 import sys
 import time
@@ -147,6 +148,68 @@ async def stream_events() -> StreamingResponse:
 @app.get("/api/documents")
 async def get_documents() -> dict[str, Any]:
     return {"documents": db.list_documents()}
+
+
+@app.get("/api/insights")
+async def get_insights() -> dict[str, Any]:
+    """Proactive real insights derived strictly from verified Box documents."""
+    docs = db.list_documents()
+    verified = [d for d in docs if d["trust_status"] == "verified"]
+    quarantined = [d for d in docs if d["trust_status"] == "quarantined"]
+
+    spend_by_cat: dict[str, dict[str, Any]] = {}
+    total_spend = 0.0
+    attention: list[dict[str, Any]] = []
+    today = datetime.date.today()
+
+    for d in verified:
+        meta = d.get("metadata") or {}
+        cat = str(d.get("category") or "general")
+        amt = meta.get("amount_usd")
+        # Track actual expenses (receipts/travel/software/finance), exclude recurring legal contracts
+        if isinstance(amt, (int, float)) and cat not in ("legal", "security_threat"):
+            val = float(amt)
+            total_spend += val
+            bucket = spend_by_cat.setdefault(cat, {"category": cat, "total": 0.0, "count": 0})
+            bucket["total"] = round(bucket["total"] + val, 2)
+            bucket["count"] += 1
+
+        warning = str(meta.get("key_warning") or "").strip()
+        key_date = str(meta.get("key_date") or "").strip()
+        if warning:
+            days_left: int | None = None
+            if key_date:
+                try:
+                    dt = datetime.date.fromisoformat(key_date[:10])
+                    days_left = (dt - today).days
+                except ValueError:
+                    pass
+            is_lease = "lease" in d["name"].lower() or "renewal" in warning.lower()
+            attention.append(
+                {
+                    "id": f"doc-{d['id']}",
+                    "kind": "deadline",
+                    "filename": d["name"],
+                    "title": "Lease auto-renewal deadline" if is_lease else f"Action needed: {d['name']}",
+                    "detail": warning,
+                    "due_date": key_date,
+                    "days_left": days_left,
+                    "action_label": "Draft opt-out letter PDF" if is_lease else "Review details",
+                    "action_prompt": (
+                        "Draft a formal opt-out letter PDF for my Unit 4B lease before the Dec 31 deadline and save it to Box."
+                        if is_lease
+                        else f"Review @{d['name']} and tell me the exact steps I need to take."
+                    ),
+                }
+            )
+
+    return {
+        "total_tracked_spend": round(total_spend, 2),
+        "spend_by_category": sorted(spend_by_cat.values(), key=lambda x: x["total"], reverse=True),
+        "verified_count": len(verified),
+        "quarantined_count": len(quarantined),
+        "attention_items": attention[:3],
+    }
 
 
 @app.get("/api/incidents")

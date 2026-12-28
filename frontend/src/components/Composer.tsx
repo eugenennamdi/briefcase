@@ -248,12 +248,12 @@ export function Composer({
           placeholder={
             recording
               ? `Listening (${recordingSec}s)… click stop to send`
-              : "Ask anything about your files, or tap the mic to speak…"
+              : "Ask about your files, or tap the mic…"
           }
-          className="max-h-36 w-full resize-none overflow-hidden bg-transparent px-1.5 py-1 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none disabled:opacity-60"
+          className="max-h-36 w-full resize-none overflow-hidden bg-transparent px-1.5 py-0.5 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none disabled:opacity-60"
         />
 
-        <div className="mt-2 flex items-center justify-between gap-2">
+        <div className="mt-1.5 flex items-center justify-between gap-2">
           {/* Left inline controls */}
           <div className="flex items-center gap-1.5">
             <button
@@ -289,6 +289,7 @@ export function Composer({
               type="button"
               onClick={onToggleSpeak}
               aria-pressed={speakReplies}
+              aria-label="Toggle voice replies"
               className={`pressable inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium ${
                 speakReplies
                   ? "border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] text-[var(--accent-text)]"
@@ -296,7 +297,7 @@ export function Composer({
               }`}
             >
               <SpeakerHigh size={13} weight={speakReplies ? "fill" : "regular"} />
-              <span className="hidden sm:inline">Voice reply</span>
+              <span>Voice</span>
             </button>
           </div>
 
@@ -344,9 +345,9 @@ export function Composer({
       </div>
 
       {/* Discreet Box badge footer below composer */}
-      <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-[var(--text-tertiary)]">
-        <FolderSimple size={12} weight="bold" />
-        <span>Connected to your private Box workspace · No passwords stored on this computer</span>
+      <div className="mt-2 flex items-center justify-center gap-1.5 px-2 text-center text-[11px] text-[var(--text-tertiary)]">
+        <FolderSimple size={12} weight="bold" className="shrink-0" />
+        <span>Private Box workspace · No passwords stored</span>
       </div>
     </div>
   );
