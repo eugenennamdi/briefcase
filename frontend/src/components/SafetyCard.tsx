@@ -46,7 +46,7 @@ export function SafetyCard({
 
   return (
     <div
-      className="enter-up max-w-[540px] rounded-[20px] bg-[var(--bg-surface)] p-4"
+      className="enter-up w-full max-w-[540px] rounded-[20px] bg-[var(--bg-surface)] p-4"
       style={{ boxShadow: "var(--shadow-card)" }}
     >
       <div className="flex items-start gap-3">
@@ -68,7 +68,7 @@ export function SafetyCard({
       </div>
 
       {/* Hidden snippet */}
-      <div className="mt-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 font-mono-num text-[11.5px] leading-relaxed text-[var(--status-danger-text)]">
+      <div className="mt-3 break-words rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3 py-2 font-mono-num text-[11.5px] leading-relaxed text-[var(--status-danger-text)]">
         “{incident.injection_excerpt}”
       </div>
 

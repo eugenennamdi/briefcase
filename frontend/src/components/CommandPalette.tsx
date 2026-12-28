@@ -261,7 +261,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[var(--bg-backdrop)] px-4 pt-[12vh] backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[var(--bg-backdrop)] px-3 pt-[8vh] backdrop-blur-md sm:px-4 sm:pt-[12vh]"
       onClick={onClose}
     >
       <div
@@ -277,7 +277,7 @@ export function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search actions, Box files, or safety tools…"
-            className="flex-1 bg-transparent text-[14.5px] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none"
+            className="flex-1 bg-transparent text-[16px] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none sm:text-[14.5px]"
           />
           <kbd className="font-mono-num rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-tertiary)]">
             ESC

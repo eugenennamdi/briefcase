@@ -208,16 +208,16 @@ export function DocumentPeekModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-backdrop)] p-4 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--bg-backdrop)] p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="enter-up flex max-h-[85vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)]"
+        className="enter-up flex max-h-[90dvh] w-full max-w-[620px] flex-col overflow-hidden rounded-t-[22px] rounded-b-none bg-[var(--bg-surface)] sm:max-h-[85vh] sm:rounded-[22px]"
         style={{ boxShadow: "var(--shadow-drawer)" }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex min-w-0 items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-solid)]">
               <FilePdf size={19} weight="duotone" />
@@ -255,7 +255,7 @@ export function DocumentPeekModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
           <p className="text-pretty text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
             {doc.summary}
           </p>
@@ -268,7 +268,7 @@ export function DocumentPeekModal({
           )}
 
           {/* Formatted Document Sheet */}
-          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-5">
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 sm:p-5">
             {blocks.length === 0 ? (
               <p className="text-[13px] text-[var(--text-tertiary)]">
                 No readable text found in this document.
@@ -399,11 +399,11 @@ export function DocumentPeekModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+        <div className="safe-pb flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-4 pt-3 sm:px-5 sm:py-3">
           <button
             type="button"
             onClick={onClose}
-            className="pressable hover-surface rounded-full border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+            className="pressable hover-surface h-9 rounded-full border border-[var(--border-strong)] px-4 text-xs font-medium text-[var(--text-primary)] sm:h-auto sm:px-3.5 sm:py-1.5"
           >
             Close
           </button>
@@ -413,7 +413,7 @@ export function DocumentPeekModal({
               onClose();
               onAskAboutFile(doc);
             }}
-            className="pressable inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)]"
+            className="pressable inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--accent-solid)] px-4 text-xs font-medium text-white hover:bg-[var(--accent-hover)] sm:h-auto sm:px-3.5 sm:py-1.5"
           >
             <ChatCircleText size={14} weight="fill" />
             Ask about this file

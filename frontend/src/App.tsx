@@ -361,13 +361,13 @@ export default function App() {
         }}
       />
 
-      {/* Ultra-Minimal 56px Top Bar */}
+      {/* Ultra-Minimal 56px Top Bar (safe-area aware, guaranteed single-line down to 360px) */}
       <header
-        className={`relative z-10 flex h-14 shrink-0 items-center justify-between gap-2 px-4 sm:px-6 ${
+        className={`safe-pt relative z-10 flex min-h-14 shrink-0 items-center justify-between gap-1.5 px-3.5 sm:gap-2 sm:px-6 ${
           hasConversation ? "border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]" : ""
         }`}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => {
@@ -377,15 +377,15 @@ export default function App() {
                 });
               }
             }}
-            className="pressable flex items-center gap-2 rounded-full py-1 pr-2"
+            className="pressable flex shrink-0 items-center gap-1.5 rounded-full py-1 pr-1 sm:gap-2 sm:pr-2"
           >
             <img
               src="/briefcase-emblem.png"
               alt="Briefcase"
-              className="h-7 w-7 object-contain"
+              className="h-6 w-6 object-contain sm:h-7 sm:w-7"
               style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.22))" }}
             />
-            <span className="text-[15.5px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+            <span className="text-[15px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] sm:text-[15.5px]">
               Briefcase
             </span>
           </button>
@@ -394,21 +394,22 @@ export default function App() {
             <button
               type="button"
               disabled={busyAction !== null}
+              aria-label="New conversation"
               onClick={() =>
                 void runAction("clear", "Starting fresh…", async () => {
                   await api.clearChat();
                 })
               }
-              className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="pressable hover-surface inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:w-auto sm:px-2.5"
             >
-              <NotePencil size={13} weight="bold" />
+              <NotePencil size={14} weight="bold" />
               <span className="hidden sm:inline">New</span>
             </button>
           )}
         </div>
 
         {/* Right: ⌘K + Files + Safety + Theme Toggle */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
@@ -422,9 +423,13 @@ export default function App() {
           <button
             type="button"
             onClick={() => openDrawer("files")}
-            className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-xs font-medium text-[var(--text-primary)]"
+            className="pressable hover-surface inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:gap-1.5 sm:px-3"
           >
-            <FolderSimple size={14} weight="duotone" className="text-[var(--text-secondary)]" />
+            <FolderSimple
+              size={14}
+              weight="duotone"
+              className="hidden text-[var(--text-secondary)] sm:inline"
+            />
             <span>Files</span>
             <span className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
               {verifiedCount}
@@ -434,9 +439,13 @@ export default function App() {
           <button
             type="button"
             onClick={() => openDrawer("safety")}
-            className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-xs font-medium text-[var(--text-primary)]"
+            className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:px-3"
           >
-            <LockSimple size={13} weight="bold" className="text-[var(--text-secondary)]" />
+            <LockSimple
+              size={13}
+              weight="bold"
+              className="hidden text-[var(--text-secondary)] sm:inline"
+            />
             <span>Safety</span>
           </button>
 
@@ -464,29 +473,29 @@ export default function App() {
       {/* MAIN WORKSPACE */}
       {!hasConversation ? (
         /* HERO CANVAS — Apple Studio + Muse + Grok (my-auto prevents top clipping on mobile/short viewports!) */
-        <main className="relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-4 py-6">
+        <main className="safe-pb relative z-10 flex flex-1 flex-col items-center overflow-y-auto px-4 py-5 sm:py-6">
           <div className="my-auto flex w-full max-w-[700px] flex-col items-center">
             {/* Sculptural 3D Glass Briefcase Emblem */}
-            <div className="mb-4 select-none">
+            <div className="mb-3.5 select-none sm:mb-4">
               <img
                 src="/briefcase-emblem.png"
                 alt="Briefcase emblem"
-                className="emblem-drop h-[64px] w-[64px] object-contain sm:h-[74px] sm:w-[74px]"
+                className="emblem-drop h-[60px] w-[60px] object-contain sm:h-[74px] sm:w-[74px]"
               />
             </div>
 
             {/* Calm Apple-Scale Headline */}
-            <h1 className="text-balance text-center text-[28px] font-semibold leading-[1.1] tracking-[-0.035em] text-[var(--text-primary)] sm:text-[40px]">
+            <h1 className="text-balance text-center text-[26px] font-semibold leading-[1.12] tracking-[-0.035em] text-[var(--text-primary)] sm:text-[40px]">
               Your private AI for your files.
             </h1>
 
-            <p className="text-pretty mt-2.5 max-w-[54ch] text-center text-[14.5px] leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
+            <p className="text-pretty mt-2 max-w-[54ch] text-center text-[14px] leading-relaxed text-[var(--text-secondary)] sm:mt-2.5 sm:text-[15px]">
               Drop receipts, contracts, or voice notes into Box. Briefcase runs real math, drafts
               PDFs, and keeps everything locked down.
             </p>
 
             {/* Floating Hero Composer */}
-            <div className="mt-7 w-full">
+            <div className="mt-5 w-full sm:mt-7">
               <Composer
                 value={input}
                 onChange={setInput}
@@ -611,14 +620,14 @@ export default function App() {
             )}
 
             {/* 4 Clean Rounded Action Pills */}
-            <div className="mt-4 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="mt-3.5 grid w-full grid-cols-1 gap-2 sm:mt-4 sm:grid-cols-2">
               {SUGGESTED_ACTIONS.map((item) => (
                 <button
                   key={item.label}
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleSendText(item.prompt)}
-                  className="pressable hover-surface flex items-center justify-between rounded-2xl bg-[var(--bg-surface)] px-4 py-2.5 text-left text-[13px] font-medium text-[var(--text-primary)]"
+                  className="pressable hover-surface flex min-h-[44px] items-center justify-between rounded-2xl bg-[var(--bg-surface)] px-4 py-2.5 text-left text-[13.5px] font-medium text-[var(--text-primary)] sm:min-h-0 sm:text-[13px]"
                   style={{ boxShadow: "var(--shadow-pill)" }}
                 >
                   <span>{item.label}</span>
@@ -635,8 +644,8 @@ export default function App() {
       ) : (
         /* ACTIVE CONVERSATION VIEW */
         <>
-          <main className="relative z-10 flex-1 overflow-y-auto px-4 pb-8 pt-8">
-            <div className="mx-auto w-full max-w-[740px] space-y-7">
+          <main className="relative z-10 flex-1 overflow-y-auto px-3.5 pb-6 pt-5 sm:px-4 sm:pb-8 sm:pt-8">
+            <div className="mx-auto w-full max-w-[740px] space-y-6 sm:space-y-7">
               {messages.map((m) => {
                 if (m.role === "incident") {
                   let inc: SecurityIncident | null = null;
@@ -665,7 +674,7 @@ export default function App() {
                 if (m.role === "user") {
                   return (
                     <div key={m.id} className="enter-up flex justify-end">
-                      <div className="max-w-[72%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-[1.55] text-[var(--text-primary)]">
+                      <div className="max-w-[86%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-[1.55] text-[var(--text-primary)] sm:max-w-[72%]">
                         {m.content}
                       </div>
                     </div>
@@ -679,13 +688,18 @@ export default function App() {
                 const egressLocked = (status?.network_policy?.rules?.length ?? 0) > 0;
 
                 return (
-                  <div key={m.id} className="enter-up flex items-start gap-3.5">
-                    <img
-                      src="/briefcase-emblem.png"
-                      alt="Briefcase"
-                      className="mt-0.5 h-7 w-7 shrink-0 object-contain"
-                      style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.2))" }}
-                    />
+                  <div key={m.id} className="enter-up flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3.5">
+                    <div className="flex items-center gap-2 sm:block">
+                      <img
+                        src="/briefcase-emblem.png"
+                        alt="Briefcase"
+                        className="h-6 w-6 shrink-0 object-contain sm:mt-0.5 sm:h-7 sm:w-7"
+                        style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.2))" }}
+                      />
+                      <span className="text-xs font-semibold text-[var(--text-secondary)] sm:hidden">
+                        Briefcase
+                      </span>
+                    </div>
                     <div className="min-w-0 flex-1">
                       <ToolTrace tools={m.tools} />
                       <MarkdownText content={m.content} />
@@ -820,7 +834,7 @@ export default function App() {
                               return (
                                 <div
                                   key={art.id}
-                                  className="flex max-w-[460px] items-center justify-between gap-3 rounded-2xl bg-[var(--bg-surface)] p-3.5"
+                                  className="flex max-w-[460px] flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--bg-surface)] p-3.5 sm:flex-nowrap"
                                   style={{ boxShadow: "var(--shadow-card)" }}
                                 >
                                   <div className="flex min-w-0 items-center gap-3">
@@ -933,7 +947,7 @@ export default function App() {
               {pendingUserText &&
                 messages[messages.length - 1]?.content !== pendingUserText && (
                   <div className="enter-up flex justify-end">
-                    <div className="max-w-[72%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-[1.55] text-[var(--text-primary)]">
+                    <div className="max-w-[86%] rounded-[20px] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[14.5px] leading-[1.55] text-[var(--text-primary)] sm:max-w-[72%]">
                       {pendingUserText}
                     </div>
                   </div>
@@ -941,11 +955,11 @@ export default function App() {
 
               {/* Live Multi-Step Progress Checklist + 4x4 Pixel Loader */}
               {busyAction && (
-                <div className="flex items-start gap-3.5">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3.5">
                   <img
                     src="/briefcase-emblem.png"
                     alt="Briefcase"
-                    className="mt-0.5 h-7 w-7 shrink-0 object-contain"
+                    className="h-6 w-6 shrink-0 object-contain sm:mt-0.5 sm:h-7 sm:w-7"
                   />
                   <TaskProgress
                     steps={liveSteps}
@@ -958,8 +972,8 @@ export default function App() {
             </div>
           </main>
 
-          {/* Pinned Floating Bottom Composer */}
-          <div className="relative z-10 shrink-0 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent px-4 pb-4 pt-3">
+          {/* Pinned Floating Bottom Composer (safe-area aware on iPhone) */}
+          <div className="safe-pb relative z-10 shrink-0 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)] to-transparent px-3.5 pt-3 sm:px-4 sm:pb-4">
             <div className="mx-auto w-full max-w-[740px]">
               <Composer
                 value={input}

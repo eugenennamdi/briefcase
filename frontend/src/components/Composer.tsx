@@ -120,10 +120,10 @@ export function Composer({
         }}
       />
 
-      {/* + Action Popover (anchored to bottom-left trigger, single-line crispness) */}
+      {/* + Action Popover (anchored to bottom-left trigger, single-line crispness, mobile-safe width) */}
       {plusOpen && (
         <div
-          className="absolute bottom-[calc(100%+10px)] left-0 z-30 min-w-[236px] w-max max-w-[280px] origin-bottom-left rounded-2xl bg-[var(--bg-surface)] p-1.5"
+          className="absolute bottom-[calc(100%+10px)] left-0 z-30 min-w-[236px] w-max max-w-[calc(100vw-2rem)] origin-bottom-left rounded-2xl bg-[var(--bg-surface)] p-1.5"
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <button
@@ -199,10 +199,10 @@ export function Composer({
         </div>
       )}
 
-      {/* @ Files Picker Popover (Beautiful UI Prompt Bar pattern) */}
+      {/* @ Files Picker Popover (full-width on mobile, anchored above @ Files on desktop) */}
       {filesOpen && (
         <div
-          className="absolute bottom-[calc(100%+10px)] left-11 z-30 max-h-64 w-72 origin-bottom-left overflow-y-auto rounded-2xl bg-[var(--bg-surface)] p-1.5"
+          className="absolute bottom-[calc(100%+10px)] left-0 right-0 z-30 max-h-64 origin-bottom-left overflow-y-auto rounded-2xl bg-[var(--bg-surface)] p-1.5 sm:left-11 sm:right-auto sm:w-72"
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <p className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-tertiary)]">
@@ -253,77 +253,83 @@ export function Composer({
           }}
           placeholder={
             recording
-              ? `Listening (${recordingSec}s)… click stop to send`
+              ? `Listening (${recordingSec}s)… tap stop to send`
               : "Ask about your files, or tap the mic…"
           }
-          className="max-h-36 w-full resize-none overflow-hidden bg-transparent px-1.5 py-0.5 text-[15px] leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none disabled:opacity-60"
+          className="max-h-36 w-full resize-none overflow-hidden bg-transparent px-1.5 py-0.5 text-[16px] leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none disabled:opacity-60 sm:text-[15px]"
         />
 
         <div className="mt-1.5 flex items-center justify-between gap-2">
-          {/* Left inline controls */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="More actions"
-              onClick={() => {
-                setFilesOpen(false);
-                setPlusOpen((v) => !v);
-              }}
-              className="pressable flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover-surface"
-            >
-              <Plus size={15} weight="bold" />
-            </button>
+          {/* Left inline controls (collapses cleanly into listening status on mobile while recording) */}
+          {recording ? (
+            <div className="flex items-center gap-2 pl-1">
+              <span className="h-2 w-2 rounded-full bg-[#DC2626]" />
+              <span className="font-mono-num text-xs font-medium text-[var(--text-primary)]">
+                0:{recordingSec.toString().padStart(2, "0")}
+              </span>
+              <span className="text-xs text-[var(--text-tertiary)]">Recording</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="More actions"
+                onClick={() => {
+                  setFilesOpen(false);
+                  setPlusOpen((v) => !v);
+                }}
+                className="pressable hover-surface flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] sm:h-8 sm:w-8"
+              >
+                <Plus size={15} weight="bold" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setPlusOpen(false);
-                setFilesOpen((v) => !v);
-              }}
-              className="pressable inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              <At size={13} weight="bold" />
-              <span>Files</span>
-              {verifiedDocs.length > 0 && (
-                <span className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
-                  {verifiedDocs.length}
-                </span>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlusOpen(false);
+                  setFilesOpen((v) => !v);
+                }}
+                className="pressable inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:h-8"
+              >
+                <At size={13} weight="bold" />
+                <span>Files</span>
+                {verifiedDocs.length > 0 && (
+                  <span className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
+                    {verifiedDocs.length}
+                  </span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              onClick={onToggleSpeak}
-              aria-pressed={speakReplies}
-              aria-label="Toggle voice replies"
-              className={`pressable inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium ${
-                speakReplies
-                  ? "border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
-              }`}
-            >
-              <SpeakerHigh size={13} weight={speakReplies ? "fill" : "regular"} />
-              <span>Voice</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={onToggleSpeak}
+                aria-pressed={speakReplies}
+                aria-label="Toggle voice replies"
+                className={`pressable inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium sm:h-8 ${
+                  speakReplies
+                    ? "border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                }`}
+              >
+                <SpeakerHigh size={13} weight={speakReplies ? "fill" : "regular"} />
+                <span>Voice</span>
+              </button>
+            </div>
+          )}
 
           {/* Right voice + send controls */}
           <div className="flex items-center gap-2">
             {recording && (
-              <>
-                <span className="font-mono-num text-xs font-medium text-[var(--status-danger-text)]">
-                  0:{recordingSec.toString().padStart(2, "0")}
-                </span>
-                <button
-                  type="button"
-                  onClick={onCancelRecording}
-                  aria-label="Cancel voice recording"
-                  title="Discard recording"
-                  className="pressable hover-surface flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <X size={13} weight="bold" />
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={onCancelRecording}
+                aria-label="Cancel voice recording"
+                title="Discard recording"
+                className="pressable hover-surface flex h-9 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:h-8"
+              >
+                <X size={13} weight="bold" />
+                <span>Cancel</span>
+              </button>
             )}
 
             <div className="relative">
@@ -335,7 +341,7 @@ export function Composer({
                 disabled={!hasDeepgram || (busy && !recording)}
                 onClick={onToggleRecording}
                 aria-label={recording ? "Stop recording" : "Speak to Briefcase"}
-                className={`pressable relative flex h-8 w-8 items-center justify-center rounded-full border ${
+                className={`pressable relative flex h-9 w-9 items-center justify-center rounded-full border sm:h-8 sm:w-8 ${
                   recording
                     ? "border-transparent bg-[#DC2626] text-white"
                     : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover-surface"
@@ -345,18 +351,20 @@ export function Composer({
               </button>
             </div>
 
-            <button
-              type="button"
-              disabled={!canSend}
-              onClick={onSend}
-              aria-label="Send message"
-              className="pressable flex h-8 w-8 items-center justify-center rounded-full text-white disabled:cursor-not-allowed"
-              style={{
-                backgroundColor: canSend ? "var(--accent-solid)" : "var(--accent-disabled)",
-              }}
-            >
-              <ArrowUp size={15} weight="bold" />
-            </button>
+            {!recording && (
+              <button
+                type="button"
+                disabled={!canSend}
+                onClick={onSend}
+                aria-label="Send message"
+                className="pressable flex h-9 w-9 items-center justify-center rounded-full text-white disabled:cursor-not-allowed sm:h-8 sm:w-8"
+                style={{
+                  backgroundColor: canSend ? "var(--accent-solid)" : "var(--accent-disabled)",
+                }}
+              >
+                <ArrowUp size={15} weight="bold" />
+              </button>
+            )}
           </div>
         </div>
       </div>

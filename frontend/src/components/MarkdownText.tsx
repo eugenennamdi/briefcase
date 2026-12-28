@@ -7,7 +7,7 @@ function renderCodeAndEmphasis(text: string) {
       return (
         <code
           key={i}
-          className="font-mono-num rounded-[5px] bg-[var(--bg-subtle)] px-[5px] py-[1px] text-[13.5px] font-normal text-[var(--text-primary)]"
+          className="font-mono-num break-words rounded-[5px] bg-[var(--bg-subtle)] px-[5px] py-[1px] text-[13.5px] font-normal text-[var(--text-primary)]"
         >
           {part.slice(1, -1)}
         </code>
@@ -47,10 +47,14 @@ type Block =
 export function MarkdownText({ content }: { content: string }) {
   const lines = content.split("\n");
   const blocks: Block[] = [];
+  let sawBlank = true;
 
   for (const raw of lines) {
     const line = raw.trim();
-    if (!line || line === ":" || line === "---") continue;
+    if (!line || line === ":" || line === "---") {
+      sawBlank = true;
+      continue;
+    }
     if (/^#{1,4}\s+/.test(line)) {
       blocks.push({
         type: "heading",
@@ -61,9 +65,15 @@ export function MarkdownText({ content }: { content: string }) {
     } else if (/^\d+\.\s+/.test(line)) {
       const m = line.match(/^(\d+)\.\s+(.+)$/);
       if (m) blocks.push({ type: "numbered", num: m[1], text: m[2] });
+    } else if (!sawBlank && blocks.length > 0 && blocks[blocks.length - 1].type !== "heading") {
+      // Soft line break inside an existing bullet/numbered/paragraph block
+      const prev = blocks[blocks.length - 1];
+      const sep = prev.text.endsWith("(") || prev.text.endsWith("/") ? "" : " ";
+      prev.text = `${prev.text}${sep}${line}`;
     } else {
       blocks.push({ type: "paragraph", text: line });
     }
+    sawBlank = false;
   }
 
   return (

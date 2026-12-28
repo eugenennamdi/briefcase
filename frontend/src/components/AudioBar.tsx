@@ -129,7 +129,7 @@ export function AudioBar({
         onClick={toggle}
         aria-label={playing ? "Pause audio" : "Play audio"}
         aria-pressed={playing}
-        className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-hover)]"
+        className="pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-hover)] sm:h-7 sm:w-7"
       >
         {playing ? (
           <Pause size={12} weight="fill" />
@@ -178,9 +178,9 @@ export function AudioBar({
             seekToRatio((current - 5) / duration);
           }
         }}
-        className="group relative h-2 min-w-[72px] flex-1 cursor-pointer py-[3px]"
+        className="group relative flex h-7 min-w-[72px] flex-1 cursor-pointer items-center"
       >
-        <div className="h-full w-full overflow-hidden rounded-full bg-[var(--border-strong)]">
+        <div className="h-[3px] w-full overflow-hidden rounded-full bg-[var(--border-strong)]">
           <div
             className="h-full rounded-full bg-[var(--accent-solid)]"
             style={{ width: `${pct}%`, transition: "width 120ms linear" }}
