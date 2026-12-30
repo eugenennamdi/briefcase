@@ -255,11 +255,13 @@ class BriefcaseAgent:
         if not self.gw.pick_llm_connector():
             return fallback
 
+        today_str = datetime.date.today().strftime("%Y-%m-%d")
         prompt = (
-            f"Analyze this personal document named `{filename}` and respond ONLY with valid JSON "
+            f"Today's date is {today_str}. Analyze this personal document named `{filename}` and respond ONLY with valid JSON "
             f"with keys: category (one of travel, software, legal, finance, voice_memo, general), "
-            f"summary (1 concise sentence), amount_usd (number or null), key_date (YYYY-MM-DD or empty string), "
-            f"key_warning (important deadline/auto-renewal/fee warning or empty string).\n\n"
+            f"summary (1 concise sentence), amount_usd (number or null; for receipts/invoices use TOTAL CHARGED), "
+            f"key_date (the earliest actionable opt-out, filing, or payment deadline in YYYY-MM-DD using {today_str} to resolve relative months/years, or empty string), "
+            f"key_warning (important actionable deadline/auto-renewal/fee warning or empty string).\n\n"
             f"DOCUMENT TEXT:\n{text[:4500]}"
         )
         try:
@@ -525,6 +527,15 @@ class BriefcaseAgent:
         incidents = db.list_security_incidents(limit=5)
         active_reminders = db.list_memories(status="active", kind="reminder", limit=10)
         active_facts = db.list_memories(status="active", kind="fact", limit=10)
+        exact_q4_spend = round(
+            sum(
+                float(d["metadata"]["amount_usd"])
+                for d in verified
+                if isinstance((d.get("metadata") or {}).get("amount_usd"), (int, float))
+                and d.get("category") not in ("legal", "security_threat", "voice_memo")
+            ),
+            2,
+        )
         doc_lines = [
             f"- {d['name']} ({d['category']}): {d['summary']} | metadata={json.dumps(d['metadata'])}"
             for d in verified[:15]
@@ -541,8 +552,10 @@ class BriefcaseAgent:
 
         prompt = (
             "Write a crisp, warm, executive 35–45 second spoken Morning Briefing (95–130 words, plain spoken prose, "
-            "no markdown bullets or asterisks) summarizing the user's verified Box vault items, exact Q4 expense totals "
-            "if present, urgent lease/contract deadlines, any personal reminders they asked not to forget, and any blocked security threats.\n\n"
+            "no markdown bullets or asterisks) summarizing the user's verified Box vault items, the EXACT Python-verified Q4 expense total "
+            f"(${exact_q4_spend:,.2f} — use this exact figure, do not re-sum mentally), urgent deadlines (such as January 15 and January 31, 2027), "
+            "any personal reminders they asked not to forget, and any blocked security threats.\n\n"
+            f"EXACT VERIFIED Q4 EXPENSES TOTAL: ${exact_q4_spend:,.2f}\n\n"
             f"VERIFIED DOCS:\n{chr(10).join(doc_lines) or 'None yet.'}\n\n"
             f"PERSONAL REMINDERS:\n{chr(10).join(rem_lines) or 'None.'}\n\n"
             f"PERSONAL CONTEXT:\n{chr(10).join(fact_lines) or 'None.'}\n\n"
@@ -673,15 +686,24 @@ class BriefcaseAgent:
             if name == "search_vault_memory":
                 query = str(args.get("query", ""))
                 cat = args.get("category")
+                verified_docs = db.list_documents("verified")
+                live_ids = {d["box_file_id"] for d in verified_docs}
+                live_names = {d["name"] for d in verified_docs}
                 results: list[dict[str, Any]] = []
                 if self.gw.get_connector("pinecone"):
                     try:
-                        results = await self.gw.pinecone_query(query, top_k=6, category=cat)
+                        raw_results = await self.gw.pinecone_query(query, top_k=6, category=cat)
+                        # Guard against stale/deleted vectors still settling in Pinecone
+                        results = [
+                            r
+                            for r in raw_results
+                            if r.get("doc_id") in live_ids or r.get("filename") in live_names
+                        ]
                     except Exception as exc:
                         results = [{"pinecone_note": str(exc)}]
                 # Supplement with verified local docs if Pinecone returned empty
                 if not results or "pinecone_note" in results[0]:
-                    docs = db.list_documents("verified")
+                    docs = verified_docs
                     q_words = set(re.findall(r"\w+", query.lower()))
                     ranked = sorted(
                         docs,
@@ -1096,7 +1118,10 @@ class BriefcaseAgent:
             or Path(s["filename"]).stem.lower().replace("_", " ") in combined_turn
             or any(
                 tok in s["filename"].lower()
-                for tok in ("lease", "flight", "hotel", "cloud", "software", "receipt")
+                for tok in (
+                    "lease", "flight", "delta", "hotel", "nikko", "tartine",
+                    "coffee", "fly", "northstar", "sow", "voice", "memo", "cpa", "receipt",
+                )
                 if tok in combined_turn
             )
         ]

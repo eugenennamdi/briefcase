@@ -264,11 +264,16 @@ class SpritesGateway:
 
     async def box_ensure_workspace_folders(self) -> dict[str, str]:
         cached = db.get_kv("box_folders")
-        if cached and all(k in cached for k in ("root", "Inbox", "Organized", "Briefings", "Quarantine")):
+        if (
+            cached
+            and cached.get("version") == 2
+            and all(k in cached for k in ("root", "Inbox", "Organized", "Briefings", "Quarantine"))
+        ):
             return cached
         root_id = await self.box_ensure_folder("Briefcase", "0")
-        folders = {"root": root_id}
-        for sub in ("Inbox", "Organized", "Briefings", "Quarantine"):
+        folders: dict[str, Any] = {"version": 2, "root": root_id}
+        folders["Inbox"] = await self.box_ensure_folder("Vault", root_id)
+        for sub in ("Organized", "Briefings", "Quarantine"):
             folders[sub] = await self.box_ensure_folder(sub, root_id)
         db.set_kv("box_folders", folders)
         return folders

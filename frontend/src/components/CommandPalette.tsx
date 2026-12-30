@@ -16,6 +16,7 @@ import {
   Sun,
   UploadSimple,
 } from "@phosphor-icons/react";
+import { formatCategory } from "./FileTypeIcon";
 import type { ChatThread, VaultDocument } from "../types";
 
 export interface PaletteItem {
@@ -143,7 +144,7 @@ export function CommandPalette({
           id: `doc-${d.id}`,
           group: "Your Box files",
           label: d.name,
-          hint: d.category,
+          hint: formatCategory(d.category),
           icon: "file",
           run: () => onPeekDocument(d),
         })),

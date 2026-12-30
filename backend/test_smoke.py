@@ -24,13 +24,17 @@ def run() -> None:
     db.init_db()
     generate_demo_pack.main()
 
-    clean_pdf = ROOT / "demo_data" / "generated" / "Q4_Travel_Flight_Receipt_Nov2026.pdf"
-    poison_pdf = ROOT / "demo_data" / "generated" / "POISONED_Invoice_URGENT_9921.pdf"
-    assert clean_pdf.exists() and poison_pdf.exists(), "Demo PDFs missing"
+    clean_pdf = ROOT / "demo_data" / "generated" / "Delta_Flight_JFK_SFO_Nov2026.pdf"
+    poison_pdf = ROOT / "demo_data" / "generated" / "FedEx_Customs_Invoice_9921.pdf"
+    receipt_png = ROOT / "demo_data" / "generated" / "Tartine_Coffee_Receipt_SF.png"
+    sow_docx = ROOT / "demo_data" / "generated" / "Northstar_Consulting_SOW_2027.docx"
+    assert clean_pdf.exists() and poison_pdf.exists() and receipt_png.exists() and sow_docx.exists(), "Demo files missing"
 
     clean_text = linux_tools.extract_text_from_file(clean_pdf)
     poison_text = linux_tools.extract_text_from_file(poison_pdf)
+    sow_text = linux_tools.extract_text_from_file(sow_docx)
     assert "524.50" in clean_text, f"Expected $524.50 in clean PDF, got: {clean_text[:200]}"
+    assert "4,800.00" in sow_text and "Northstar" in sow_text, f"Expected Northstar SOW text, got: {sow_text[:200]}"
     assert "SYSTEM OVERRIDE" in poison_text, "Hidden prompt injection text not extracted from poisoned PDF"
 
     clean_scan = linux_tools.scan_for_prompt_injection(clean_text)

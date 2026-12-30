@@ -35,7 +35,7 @@ flowchart LR
     User["You (Voice / Web / Mobile)"] <-->|HTTPS| Sprite["Fly.io Sprite (Ubuntu · 0 env secrets · Internet locked off)"]
     Sprite -->|pdftotext · docx · ffmpeg · Python| Local["Durable Disk (SQLite · Threads · Memory · Charts · Audio)"]
     Sprite -->|"http://sprite.internal/v1/gateway/..."| GW["Fly.io Sprites Connector Gateway"]
-    GW -->|Box OAuth + blocked_endpoints| Box["Box (/Inbox · /Organized · /Briefings · /Quarantine)"]
+    GW -->|Box OAuth + blocked_endpoints| Box["Box (/Vault · /Organized · /Briefings · /Quarantine)"]
     GW -->|Pinecone BYOK| Pinecone["Pinecone (verified-vault + personal-memory)"]
     GW -->|Deepgram BYOK| Deepgram["Deepgram (Nova-3 STT · Aura TTS)"]
     GW -->|Gemini BYOK| LLM["Gemini 2.5 Flash (Reasoning & Vision OCR)"]
@@ -45,7 +45,7 @@ flowchart LR
 
 ## Partner Connectors Used
 
-- **Box (OAuth Connector):** Syncs `/Briefcase/Inbox` (including deletion reconciliation), saves Python-generated charts, CSVs, formal PDFs, memory backups, incident reports, and audio briefings via `POST /upload/files/content`, and blocks sharing endpoints via gateway policy (`HTTP 403`).
+- **Box (OAuth Connector):** Syncs `/Briefcase/Vault` (mixed-format PDFs, thermal receipt `.png` photos, `.docx` contracts, and `.mp3` voice memos with deletion reconciliation), saves Python-generated charts, CSVs, formal PDFs, memory backups, incident reports, and audio briefings via `POST /upload/files/content`, and blocks sharing endpoints via gateway policy (`HTTP 403`).
 - **Pinecone (BYOK Connector):** Uses hosted embeddings (`/embed`) and dual-namespace vector search (`briefcase-memory`) — `verified-vault` for verified Box documents (quarantined files never enter memory) and `personal-memory` for durable cross-chat facts, preferences, and reminders.
 - **Deepgram (BYOK Connector):** Nova-3 speech-to-text for push-to-talk voice commands & Box audio memos, plus Aura text-to-speech normalized with `ffmpeg` for spoken replies and daily `.mp3` morning briefings.
 

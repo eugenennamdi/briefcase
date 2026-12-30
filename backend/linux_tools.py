@@ -292,6 +292,18 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
     script_path.write_text(prelude + "\n" + code, encoding="utf-8")
 
     before_mtimes = {p: p.stat().st_mtime_ns for p in db.ARTIFACTS_DIR.iterdir() if p.is_file()}
+    mpl_dir = db.WORK_DIR / ".mpl_cache"
+    mpl_dir.mkdir(parents=True, exist_ok=True)
+    # Seed persistent matplotlib font cache once to avoid slow per-run font scans
+    if not any(mpl_dir.glob("fontlist-*.json")):
+        home_mpl = Path.home() / ".matplotlib"
+        if home_mpl.is_dir():
+            for fl in home_mpl.glob("fontlist-*.json"):
+                try:
+                    shutil.copy2(fl, mpl_dir / fl.name)
+                except OSError:
+                    pass
+
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(
@@ -303,7 +315,7 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
             env={
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": str(run_dir),
-                "MPLCONFIGDIR": str(run_dir / ".mpl"),
+                "MPLCONFIGDIR": str(mpl_dir),
                 "MPLBACKEND": "Agg",
                 "PYTHONUNBUFFERED": "1",
             },

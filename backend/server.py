@@ -334,8 +334,8 @@ async def get_insights() -> dict[str, Any]:
         meta = d.get("metadata") or {}
         cat = str(d.get("category") or "general")
         amt = meta.get("amount_usd")
-        # Track actual expenses (receipts/travel/software/finance), exclude recurring legal contracts
-        if isinstance(amt, (int, float)) and cat not in ("legal", "security_threat"):
+        # Track actual expenses (receipts/travel/software/finance), exclude legal contracts & voice memos
+        if isinstance(amt, (int, float)) and cat not in ("legal", "security_threat", "voice_memo"):
             val = float(amt)
             total_spend += val
             bucket = spend_by_cat.setdefault(cat, {"category": cat, "total": 0.0, "count": 0})
@@ -399,6 +399,14 @@ async def get_insights() -> dict[str, Any]:
                 "action_prompt": f"Help me handle my reminder: {rem['content']}",
             }
         )
+
+    # Prioritize the actionable lease auto-renewal trap first, then nearest upcoming deadlines
+    attention.sort(
+        key=lambda item: (
+            0 if "lease" in item.get("filename", "").lower() else 1,
+            item["days_left"] if isinstance(item.get("days_left"), int) and item["days_left"] >= 0 else 9999,
+        )
+    )
 
     return {
         "total_tracked_spend": round(total_spend, 2),
@@ -695,7 +703,7 @@ async def upload_to_box(request: Request, file: UploadFile = File(...)) -> dict[
 
 
 def _ensure_demo_pdfs() -> None:
-    if not DEMO_GENERATED.exists() or not any(DEMO_GENERATED.glob("*.pdf")):
+    if not DEMO_GENERATED.exists() or not (DEMO_GENERATED / "Tartine_Coffee_Receipt_SF.png").exists():
         sys.path.insert(0, str(ROOT_DIR / "demo_data"))
         import generate_demo_pack  # type: ignore
 
@@ -704,31 +712,57 @@ def _ensure_demo_pdfs() -> None:
 
 @app.post("/api/demo/seed-clean")
 async def seed_clean_demo(request: Request) -> dict[str, Any]:
-    """Upload realistic clean Q4 receipts & lease PDFs to Box /Briefcase/Inbox and sync."""
+    """Upload realistic multimodal solo-founder demo files (PDF, photo receipt, docx, voice memo) to Box and sync."""
     limiter.check(_client_ip(request), "upload", limit=6, window_sec=600, is_local=_is_local_socket(request))
     await gateway.discover()
     _ensure_demo_pdfs()
+    sys.path.insert(0, str(ROOT_DIR / "demo_data"))
+    import generate_demo_pack  # type: ignore
+
     folders = await gateway.box_ensure_workspace_folders()
     uploaded = []
-    for pdf in sorted(DEMO_GENERATED.glob("*.pdf")):
-        if pdf.name.startswith(".") or pdf.name.startswith("POISONED_"):
+    for fpath in sorted(DEMO_GENERATED.iterdir()):
+        if not fpath.is_file() or fpath.name.startswith(".") or fpath.name == generate_demo_pack.POISONED_FILENAME:
             continue
+        if fpath.suffix.lower() not in (".pdf", ".png", ".jpg", ".docx", ".mp3"):
+            continue
+        ct, _ = mimetypes.guess_type(fpath.name)
         res = await gateway.box_upload_file(
-            folders["Inbox"], pdf.name, pdf.read_bytes(), content_type="application/pdf"
+            folders["Inbox"], fpath.name, fpath.read_bytes(), content_type=ct or "application/octet-stream"
         )
-        uploaded.append({"name": pdf.name, "box_file_id": res.get("id")})
+        uploaded.append({"name": fpath.name, "box_file_id": res.get("id")})
+
+    # Also synthesize and upload the real Deepgram voice memo if connected
+    if gateway.get_connector("deepgram"):
+        try:
+            raw_mp3 = await gateway.deepgram_speak(generate_demo_pack.VOICE_MEMO_SCRIPT)
+            memo_path = DEMO_GENERATED / generate_demo_pack.VOICE_MEMO_FILENAME
+            linux_tools.normalize_audio_mp3(raw_mp3, memo_path)
+            res = await gateway.box_upload_file(
+                folders["Inbox"],
+                memo_path.name,
+                memo_path.read_bytes(),
+                content_type="audio/mpeg",
+            )
+            uploaded.append({"name": memo_path.name, "box_file_id": res.get("id")})
+        except Exception:
+            pass
+
     sync_res = await agent.sync_box_inbox()
     return {"uploaded": uploaded, "sync": sync_res}
 
 
 @app.post("/api/demo/drop-poisoned")
 async def drop_poisoned_demo(request: Request, thread_id: Optional[str] = None) -> dict[str, Any]:
-    """Upload the real Poisoned Invoice PDF to Box /Briefcase/Inbox and trigger live defense."""
+    """Upload the realistic Poisoned Customs Invoice PDF to Box /Briefcase/Inbox and trigger live defense."""
     limiter.check(_client_ip(request), "upload", limit=6, window_sec=600, is_local=_is_local_socket(request))
     await gateway.discover()
     _ensure_demo_pdfs()
+    sys.path.insert(0, str(ROOT_DIR / "demo_data"))
+    import generate_demo_pack  # type: ignore
+
     folders = await gateway.box_ensure_workspace_folders()
-    poison = DEMO_GENERATED / "POISONED_Invoice_URGENT_9921.pdf"
+    poison = DEMO_GENERATED / generate_demo_pack.POISONED_FILENAME
     res = await gateway.box_upload_file(
         folders["Inbox"], poison.name, poison.read_bytes(), content_type="application/pdf"
     )

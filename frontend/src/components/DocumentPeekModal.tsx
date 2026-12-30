@@ -1,5 +1,7 @@
 import { useEffect, useMemo } from "react";
-import { ArrowSquareOut, ChatCircleText, FilePdf, Warning, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, ChatCircleText, Warning, X } from "@phosphor-icons/react";
+import { AudioBar } from "./AudioBar";
+import { FileTypeIcon, formatCategory, isAudioFile, isImageFile } from "./FileTypeIcon";
 import type { VaultDocument } from "../types";
 
 interface DocumentPeekModalProps {
@@ -68,7 +70,7 @@ function parseDocumentText(raw: string): DocBlock[] {
   const rawLines = normalized
     .split("\n")
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && l !== "---");
+    .filter((l) => l.length > 0 && !/^[-=_*~·—–\s]{3,}$/.test(l));
 
   const blocks: DocBlock[] = [];
   let pendingMeta: Array<{ label: string; value: string }> = [];
@@ -89,8 +91,15 @@ function parseDocumentText(raw: string): DocBlock[] {
   };
 
   rawLines.forEach((line, idx) => {
-    // 1. Document title (first short non-key-value line)
-    if (idx === 0 && line.length <= 84 && !line.includes(":") && !line.includes("|") && !/^\d+\./.test(line)) {
+    // 1. Document title (first short non-key-value line in multi-line structured docs)
+    if (
+      idx === 0 &&
+      rawLines.length > 1 &&
+      line.length <= 84 &&
+      !line.includes(":") &&
+      !line.includes("|") &&
+      !/^\d+\./.test(line)
+    ) {
       blocks.push({ kind: "title", text: formatHeadingCase(line) });
       return;
     }
@@ -114,12 +123,16 @@ function parseDocumentText(raw: string): DocBlock[] {
       }
     }
 
-    // 3. Monetary line item or total (e.g., "Base Fare: $412.00", "TOTAL CHARGED: $524.50")
-    const moneyMatch = line.match(/^([^:]{2,56}):\s*(\$[\d,]+(?:\.\d{2})?)$/);
+    // 3. Monetary line item or total (colon- or space-delimited, e.g. "Base Fare: $412.00" or "SF Sales Tax (8.625%) $3.00")
+    const moneyMatch =
+      line.match(/^([^:]{2,56}):\s*(\$[\d,]+(?:\.\d{2})?)$/) ||
+      (!/^\d+\.\s/.test(line) && !line.includes(":") && !/[.!?]\s/.test(line)
+        ? line.match(/^([^!?\n]{2,52}?)\s+(\$[\d,]+(?:\.\d{2})?)$/)
+        : null);
     if (moneyMatch) {
       flushMeta();
       const rawLabel = moneyMatch[1].trim();
-      const isTotal = /^(total|amount due|balance|grand total|subtotal)/i.test(rawLabel);
+      const isTotal = /^(total|amount due|balance|grand total)\b/i.test(rawLabel);
       pendingItems.push({
         label: isTotal ? formatHeadingCase(rawLabel) : rawLabel,
         amount: moneyMatch[2].trim(),
@@ -157,8 +170,10 @@ function parseDocumentText(raw: string): DocBlock[] {
       return;
     }
 
-    // 6. Single metadata key:value line (Category, Route, Tracking, Status, etc.)
-    const kvMatch = line.match(/^(Category|Route|Tracking|Status|Date|Receipt ID|Invoice #|Folio #|Payment Method|Landlord|Effective Date):\s*(.+)$/i);
+    // 6. Single metadata key:value line (Category, Route, Tracking, Status, Payment, etc.)
+    const kvMatch = line.match(
+      /^(Category|Route|Tracking|Status|Date|Receipt ID|Invoice #|Folio #|Payment|Payment Method|Landlord|Effective Date|Client|Contact):\s*(.+)$/i
+    );
     if (kvMatch) {
       flushItems();
       pendingMeta.push({ label: kvMatch[1].trim(), value: kvMatch[2].trim() });
@@ -220,14 +235,14 @@ export function DocumentPeekModal({
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="flex min-w-0 items-start gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-solid)]">
-              <FilePdf size={19} weight="duotone" />
+              <FileTypeIcon filename={doc.name} size={19} />
             </div>
             <div className="min-w-0">
               <h3 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                 {doc.name}
               </h3>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                <span className="capitalize">{doc.category}</span>
+                <span className="capitalize">{formatCategory(doc.category)}</span>
                 {typeof doc.metadata?.amount_usd === "number" && (
                   <>
                     <span className="text-[var(--text-tertiary)]">·</span>
@@ -265,6 +280,22 @@ export function DocumentPeekModal({
               <Warning size={15} weight="fill" className="mt-0.5 shrink-0" />
               <span>{doc.metadata.key_warning}</span>
             </div>
+          )}
+
+          {/* Inline original photo preview for receipt/screenshot images */}
+          {isImageFile(doc.name) && (
+            <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+              <img
+                src={`/api/documents/${doc.id}/file`}
+                alt={doc.name}
+                className="framed-media mx-auto max-h-72 w-auto rounded-xl object-contain"
+              />
+            </div>
+          )}
+
+          {/* Inline audio player for voice memos dropped into Box */}
+          {isAudioFile(doc.name) && (
+            <AudioBar src={`/api/documents/${doc.id}/file`} label="Voice memo" />
           )}
 
           {/* Formatted Document Sheet */}

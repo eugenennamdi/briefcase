@@ -13,6 +13,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { AudioBar } from "./AudioBar";
+import { FileTypeIcon, formatCategory } from "./FileTypeIcon";
 import type {
   ArtifactItem,
   BriefingItem,
@@ -321,9 +322,9 @@ export function WorkspaceDrawer({
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="flex min-w-0 items-start gap-2.5">
-                              <FilePdf
+                              <FileTypeIcon
+                                filename={doc.name}
                                 size={17}
-                                weight="duotone"
                                 className="mt-0.5 shrink-0 text-[var(--accent-solid)]"
                               />
                               <div className="min-w-0">
@@ -331,7 +332,7 @@ export function WorkspaceDrawer({
                                   {doc.name}
                                 </p>
                                 <p className="mt-0.5 text-[11.5px] capitalize text-[var(--text-tertiary)]">
-                                  {doc.category}
+                                  {formatCategory(doc.category)}
                                 </p>
                               </div>
                             </div>
@@ -678,7 +679,7 @@ export function WorkspaceDrawer({
                             {fact.content}
                           </p>
                           <p className="mt-0.5 text-[11px] capitalize text-[var(--text-tertiary)]">
-                            {fact.category}
+                            {formatCategory(fact.category)}
                           </p>
                         </div>
                         <button

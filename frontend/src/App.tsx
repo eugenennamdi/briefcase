@@ -23,6 +23,7 @@ import { AudioBar } from "./components/AudioBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
 import { DocumentPeekModal } from "./components/DocumentPeekModal";
+import { FileTypeIcon } from "./components/FileTypeIcon";
 import { MarkdownText } from "./components/MarkdownText";
 import { SafetyCard } from "./components/SafetyCard";
 import { TaskProgress } from "./components/TaskProgress";
@@ -50,8 +51,9 @@ const SUGGESTED_ACTIONS = [
       "Total my Q4 receipts, build a clean editorial white/cobalt spending bar chart PNG and CSV spreadsheet, and save both to Box.",
   },
   {
-    label: "Check my lease for hidden traps",
-    prompt: "Check my lease document for any auto-renewal traps or deadlines I need to act on.",
+    label: "Check my CPA voice note & Jan deadlines",
+    prompt:
+      "What did I remind myself in my CPA voice note, and what are all my upcoming January deadlines and payments?",
   },
   {
     label: "Summarize everything in my Box",
@@ -860,9 +862,9 @@ export default function App() {
                               onClick={() => openDocumentByName(src.filename)}
                               className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
-                              <FilePdf
+                              <FileTypeIcon
+                                filename={src.filename}
                                 size={12}
-                                weight="duotone"
                                 className="shrink-0 text-[var(--accent-solid)]"
                               />
                               <span className="max-w-[260px] truncate">{src.filename}</span>

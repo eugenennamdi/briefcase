@@ -3,7 +3,6 @@ import {
   ArrowUp,
   ArrowsClockwise,
   At,
-  FilePdf,
   FileText,
   Headphones,
   Microphone,
@@ -14,6 +13,7 @@ import {
   Stop,
   X,
 } from "@phosphor-icons/react";
+import { FileTypeIcon } from "./FileTypeIcon";
 import type { VaultDocument } from "../types";
 
 interface ComposerProps {
@@ -223,7 +223,11 @@ export function Composer({
                 onClick={() => insertFileMention(doc.name)}
                 className="pressable hover-surface flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left"
               >
-                <FilePdf size={15} weight="duotone" className="shrink-0 text-[var(--accent-solid)]" />
+                <FileTypeIcon
+                  filename={doc.name}
+                  size={15}
+                  className="shrink-0 text-[var(--accent-solid)]"
+                />
                 <span className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
                   {doc.name}
                 </span>
