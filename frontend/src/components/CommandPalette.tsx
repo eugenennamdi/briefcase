@@ -92,7 +92,7 @@ export function CommandPalette({
         icon: "pdf",
         run: () =>
           onRunPrompt(
-            "Draft a formal opt-out letter PDF for my Unit 4B lease before the Dec 31 deadline and save it to Box."
+            "Draft a formal opt-out letter PDF for my Unit 4B lease before the January 31, 2027 deadline and save it to Box."
           ),
       },
       {

@@ -35,6 +35,7 @@ export interface CheckpointItem {
   comment?: string;
   create_time?: string;
   created_at?: string | number;
+  can_restore?: boolean;
 }
 
 export interface SystemStatus {

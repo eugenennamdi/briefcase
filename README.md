@@ -20,15 +20,15 @@ Drop receipts, photos, contracts, Word docs, or voice notes into Box. Ask Briefc
 
 ---
 
-## Why Briefcase Runs on a Fly.io Sprite
+## Security Model & Defense-in-Depth on Fly.io Sprites
 
-Underneath its calm, distraction-free interface, Briefcase runs inside its own hardware-isolated Ubuntu Linux **Sprite** with strict privacy boundaries verifiable live in **Safety**:
+Prompt-injection text heuristics alone are never a complete boundary — so Briefcase layers application-level screening on top of hard Fly.io Sprite containment that **still holds even if a novel payload evades text scanning**:
 
-1. **Zero passwords or API keys on the computer:** Every call to **Box**, **Pinecone**, **Deepgram**, and **Google Gemini** routes through `http://sprite.internal/v1/gateway/...`. Running `env` inside the Sprite returns **0 secret variables**.
-2. **Internet access locked off at the host:** The Sprite runs under a strict `{"rules":[{"domain":"*","action":"deny"}]}` egress policy. Any unauthorized outbound request (such as `evil.example`) fails at Fly's host firewall and appears in **Safety → Activity → Blocked**.
-3. **Box sharing endpoints blocked at the gateway:** The Box connector enforces `blocked_endpoints` on `/2.0/collaborations*`, `/2.0/shared_items*`, `/2.0/users*`, and `/2.0/web_links*`, returning real `HTTP 403` denials if a hijacked attachment ever attempts to share your files.
-4. **Instant Restore Points & Scheduled Morning Briefings:** Before reading untrusted files, Briefcase creates a native `sprite-env` snapshot for ~300ms undo. A scheduled Sprite automation wakes from sleep-to-zero every morning at `07:30 UTC`, records a Deepgram `.mp3` briefing normalized with `ffmpeg`, saves it to Box, and sleeps again.
-5. **Real Multimodal & Linux Processing:** Native `pdftotext`, stdlib `.docx` extraction, `ffmpeg` audio normalization, Python + `matplotlib` analysis, and Gemini Vision OCR for phone receipt photos & scanned PDFs — all protected by prompt-injection quarantine and per-IP rate limiting.
+1. **Zero secrets inside the VM:** Every call to **Box**, **Pinecone**, **Deepgram**, and **Google Gemini** routes through `http://sprite.internal/v1/gateway/...`. Running `env` inside the Sprite returns **0 secret variables**.
+2. **Host-enforced internet air-gap:** The Sprite enforces `{"rules":[{"domain":"*","action":"deny"}]}` at the host firewall. Any unauthorized outbound attempt (`evil.example`) fails at DNS/egress and logs live to **Safety → Activity → Blocked**.
+3. **Gateway-enforced Box policy (`HTTP 403`):** The Box OAuth connector restricts endpoints to file/folder read & upload only, blocking `/2.0/collaborations*`, `/2.0/shared_items*`, `/2.0/users*`, and `/2.0/web_links*` at Fly's gateway.
+4. **AST-restricted Python analysis & hardened HTTP layer:** LLM-generated Python math/chart scripts pass a static AST & path validator (blocking `subprocess`, networking, `sprite.internal`, `briefcase.db`, and app source paths) with isolated interpreter mode (`python -I`) and OS CPU/file-size `rlimit` caps. Public routes enforce same-origin CORS, `X-Content-Type-Options: nosniff`, per-IP rate limits (non-spoofable loopback check), safe artifact extension allowlists, and protected launch-baseline snapshots.
+5. **Instant Restore Points & Sleep-to-Zero Automation:** Native `sprite-env` checkpoints enable ~300ms undo. The scheduled `07:30 UTC` daily briefing automation runs unattended (verified live across Dec 28–30 waking, normalizing `.mp3` audio with `ffmpeg`, saving to Box, and sleeping back to zero — **$0.46** total monthly Sprite usage under a **$15.00** spend cap).
 
 ```mermaid
 flowchart LR

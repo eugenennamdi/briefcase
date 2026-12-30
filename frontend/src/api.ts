@@ -12,8 +12,22 @@ import type {
   VaultDocument,
 } from "./types";
 
+export const CLIENT_ID: string = (() => {
+  try {
+    const existing = sessionStorage.getItem("briefcase-client-id");
+    if (existing) return existing;
+    const id = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    sessionStorage.setItem("briefcase-client-id", id);
+    return id;
+  } catch {
+    return `c_${Date.now().toString(36)}`;
+  }
+})();
+
 async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init);
+  const headers = new Headers(init?.headers || undefined);
+  headers.set("X-Briefcase-Client", CLIENT_ID);
+  const resp = await fetch(url, { ...init, headers });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
     try {

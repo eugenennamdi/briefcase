@@ -5,6 +5,7 @@ Everything here runs natively inside the Sprite's hardware-isolated Linux microV
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -181,8 +182,92 @@ def chunk_text(text: str, chunk_size: int = 900, overlap: int = 120) -> list[str
     return [c for c in chunks if c]
 
 
+BLOCKED_PYTHON_IMPORTS = {
+    "subprocess", "socket", "http", "urllib", "urllib3", "httpx", "requests",
+    "ftplib", "smtplib", "telnetlib", "ssl", "ctypes", "cffi", "importlib",
+    "multiprocessing", "pty", "fcntl", "resource", "signal", "sqlite3",
+    "webbrowser", "asyncio", "socketserver", "xmlrpc", "shlex", "builtins",
+}
+
+BLOCKED_PYTHON_CALLS = {
+    "eval", "exec", "compile", "__import__", "breakpoint", "input",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars",
+}
+
+BLOCKED_PYTHON_ATTRS = {
+    "system", "popen", "popen2", "popen3", "popen4", "spawnl", "spawnle",
+    "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp",
+    "execvpe", "fork", "forkpty", "kill", "killpg", "remove", "unlink",
+    "rmdir", "removedirs", "chmod", "chown", "rmtree", "move",
+    "__subclasses__", "__globals__", "__builtins__", "__import__",
+}
+
+BLOCKED_PYTHON_STRINGS = (
+    "sprite.internal",
+    "sprite-env",
+    "briefcase.db",
+    "/home/sprite/briefcase",
+    "/.sprite",
+    "/etc/passwd",
+    "/etc/shadow",
+    "/proc/",
+)
+
+SAFE_PYTHON_OUTPUT_EXTS = {".png", ".jpg", ".jpeg", ".csv", ".md", ".pdf", ".txt", ".json"}
+
+
+def validate_python_code(code: str) -> str | None:
+    """AST + path guard preventing LLM-generated analysis code from escaping its data sandbox."""
+    lower = code.lower()
+    for bad in BLOCKED_PYTHON_STRINGS:
+        if bad in lower:
+            return f"Blocked restricted path or internal host reference: {bad}"
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return f"SyntaxError in analysis code: {exc}"
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                if root_mod in BLOCKED_PYTHON_IMPORTS:
+                    return f"Blocked restricted import: {root_mod}"
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".")[0]
+            if root_mod in BLOCKED_PYTHON_IMPORTS:
+                return f"Blocked restricted import: {root_mod}"
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_PYTHON_CALLS:
+                return f"Blocked restricted builtin call: {node.func.id}"
+            if isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_PYTHON_ATTRS:
+                return f"Blocked restricted method call: {node.func.attr}"
+        elif isinstance(node, ast.Attribute) and node.attr in BLOCKED_PYTHON_ATTRS:
+            return f"Blocked restricted attribute access: {node.attr}"
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            val = node.value.lower()
+            if ".." in val and ("/" in val or "\\" in val):
+                return "Blocked parent directory traversal in analysis code"
+            for bad in BLOCKED_PYTHON_STRINGS:
+                if bad in val:
+                    return f"Blocked restricted path or internal host reference: {bad}"
+    return None
+
+
 def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]:
-    """Execute real Python code inside the Sprite's workspace and collect generated artifacts."""
+    """Execute sandbox-validated Python math/chart code inside the Sprite and collect safe artifacts."""
+    violation = validate_python_code(code)
+    if violation:
+        return {
+            "ok": False,
+            "exit_code": 403,
+            "latency_ms": 0,
+            "stdout": "",
+            "stderr": f"Sandbox policy blocked execution: {violation}",
+            "generated_files": [],
+        }
+
     db.ensure_dirs()
     safe_job = re.sub(r"[^a-zA-Z0-9_-]", "_", job_name)[:40] or "analysis"
     run_id = f"{safe_job}_{int(time.time())}"
@@ -190,9 +275,15 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
     run_dir.mkdir(parents=True, exist_ok=True)
     script_path = run_dir / "run.py"
 
-    # Provide clean helper paths for artifacts & cached inbox files
+    # Provide clean helper paths + OS resource limits (CPU 25s, file size 25MB)
     prelude = (
         "import os, json, csv, pathlib\n"
+        "try:\n"
+        "    import resource as _res\n"
+        "    _res.setrlimit(_res.RLIMIT_CPU, (25, 25))\n"
+        "    _res.setrlimit(_res.RLIMIT_FSIZE, (25 * 1024 * 1024, 25 * 1024 * 1024))\n"
+        "except Exception:\n"
+        "    pass\n"
         f"ARTIFACTS_DIR = pathlib.Path({str(db.ARTIFACTS_DIR)!r})\n"
         f"INBOX_DIR = pathlib.Path({str(db.INBOX_CACHE_DIR)!r})\n"
         f"RUN_DIR = pathlib.Path({str(run_dir)!r})\n"
@@ -204,14 +295,15 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(
-            [sys.executable, str(script_path)],
+            [sys.executable, "-I", str(script_path)],
             cwd=str(run_dir),
             capture_output=True,
             text=True,
-            timeout=35,
+            timeout=30,
             env={
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "HOME": os.environ.get("HOME", "/home/sprite"),
+                "HOME": str(run_dir),
+                "MPLCONFIGDIR": str(run_dir / ".mpl"),
                 "MPLBACKEND": "Agg",
                 "PYTHONUNBUFFERED": "1",
             },
@@ -222,13 +314,14 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
                 p
                 for p in db.ARTIFACTS_DIR.iterdir()
                 if p.is_file()
+                and p.suffix.lower() in SAFE_PYTHON_OUTPUT_EXTS
                 and (p not in before_mtimes or p.stat().st_mtime_ns > before_mtimes[p])
             ],
             key=lambda p: p.stat().st_mtime_ns,
         )
-        # Also move any png/csv/md generated inside run_dir into ARTIFACTS_DIR
+        # Also move any safe artifacts generated inside run_dir into ARTIFACTS_DIR
         for p in run_dir.iterdir():
-            if p.name != "run.py" and p.suffix.lower() in (".png", ".csv", ".md", ".pdf", ".json"):
+            if p.name != "run.py" and p.suffix.lower() in SAFE_PYTHON_OUTPUT_EXTS:
                 dest = db.ARTIFACTS_DIR / f"{run_id}_{p.name}"
                 shutil.copy2(p, dest)
                 new_files.append(dest)
@@ -245,9 +338,9 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
         return {
             "ok": False,
             "exit_code": -1,
-            "latency_ms": 35000,
+            "latency_ms": 30000,
             "stdout": "",
-            "stderr": "Python execution timed out after 35s.",
+            "stderr": "Python execution timed out after 30s.",
             "generated_files": [],
         }
 
@@ -302,36 +395,6 @@ def generate_formal_pdf(
         safe_name += ".pdf"
     out_path = db.ARTIFACTS_DIR / safe_name
 
-    fig = plt.figure(figsize=(8.5, 11.0), facecolor="white")
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-    ax.axis("off")
-
-    # Subtle cobalt editorial accent bar at top
-    ax.plot([0.09, 0.16], [0.935, 0.935], color="#0064E0", linewidth=3.0, solid_capstyle="round")
-    ax.text(
-        0.09,
-        0.905,
-        title,
-        fontsize=17,
-        fontweight="bold",
-        color="#0A0A0A",
-        family="sans-serif",
-        parse_math=False,
-    )
-    if subtitle:
-        ax.text(
-            0.09,
-            0.878,
-            subtitle,
-            fontsize=10,
-            color="#5C6370",
-            family="sans-serif",
-            parse_math=False,
-        )
-    ax.plot([0.09, 0.91], [0.858, 0.858], color="#E5E7EB", linewidth=0.9)
-
     # Normalize literal escaped newlines and split multi-line blocks cleanly
     normalized_blocks: list[tuple[str, str]] = []
     for raw_para in body_paragraphs:
@@ -350,50 +413,80 @@ def generate_formal_pdf(
                 normalized_blocks.append(("body", body))
         normalized_blocks.append(("spacer", ""))
 
-    y = 0.822
-    prev_spacer = True
-    for kind, text in normalized_blocks:
-        if y < 0.095:
-            break
-        if kind == "spacer":
-            if not prev_spacer:
-                y -= 0.014
-                prev_spacer = True
-            continue
-        prev_spacer = False
-        is_heading = kind == "heading"
-        if is_heading:
-            y -= 0.006
-        wrapped = textwrap.wrap(text, width=82 if not is_heading else 64)
-        for line in wrapped:
-            if y < 0.095:
-                break
-            ax.text(
-                0.09,
-                y,
-                line,
-                fontsize=11.4 if is_heading else 10.2,
-                fontweight="bold" if is_heading else "normal",
-                color="#0A0A0A" if is_heading else "#1F2937",
-                family="sans-serif",
-                parse_math=False,
+    def _start_page(page_num: int):
+        f = plt.figure(figsize=(8.5, 11.0), facecolor="white")
+        a = f.add_axes([0, 0, 1, 1])
+        a.set_xlim(0, 1)
+        a.set_ylim(0, 1)
+        a.axis("off")
+        if page_num == 1:
+            a.plot([0.09, 0.16], [0.935, 0.935], color="#0064E0", linewidth=3.0, solid_capstyle="round")
+            a.text(
+                0.09, 0.905, title, fontsize=17, fontweight="bold",
+                color="#0A0A0A", family="sans-serif", parse_math=False,
             )
-            y -= 0.023 if is_heading else 0.0205
-        if is_heading:
-            y -= 0.004
+            if subtitle:
+                a.text(
+                    0.09, 0.878, subtitle, fontsize=10,
+                    color="#5C6370", family="sans-serif", parse_math=False,
+                )
+            a.plot([0.09, 0.91], [0.858, 0.858], color="#E5E7EB", linewidth=0.9)
+            return f, a, 0.822
+        a.text(
+            0.09, 0.935, f"{title} (continued)", fontsize=9.5, fontweight="bold",
+            color="#5C6370", family="sans-serif", parse_math=False,
+        )
+        a.plot([0.09, 0.91], [0.918, 0.918], color="#E5E7EB", linewidth=0.7)
+        return f, a, 0.885
 
-    ax.plot([0.09, 0.91], [0.068, 0.068], color="#E5E7EB", linewidth=0.7)
-    ax.text(
-        0.09,
-        0.048,
-        footer_note,
-        fontsize=8.5,
-        color="#8C93A0",
-        family="sans-serif",
-        parse_math=False,
-    )
+    def _finish_page(pdf_writer: PdfPages, f, a, page_num: int) -> None:
+        a.plot([0.09, 0.91], [0.068, 0.068], color="#E5E7EB", linewidth=0.7)
+        label = footer_note if page_num == 1 else f"{footer_note} · Page {page_num}"
+        a.text(
+            0.09, 0.048, label, fontsize=8.5,
+            color="#8C93A0", family="sans-serif", parse_math=False,
+        )
+        pdf_writer.savefig(f, facecolor="white")
+        plt.close(f)
 
     with PdfPages(str(out_path)) as pdf:
-        pdf.savefig(fig, facecolor="white")
-    plt.close(fig)
+        page_num = 1
+        fig, ax, y = _start_page(page_num)
+        prev_spacer = True
+
+        for kind, text in normalized_blocks:
+            if kind == "spacer":
+                if not prev_spacer:
+                    y -= 0.014
+                    prev_spacer = True
+                continue
+            prev_spacer = False
+            is_heading = kind == "heading"
+            if is_heading:
+                y -= 0.006
+                if y < 0.13:
+                    _finish_page(pdf, fig, ax, page_num)
+                    page_num += 1
+                    fig, ax, y = _start_page(page_num)
+            wrapped = textwrap.wrap(text, width=82 if not is_heading else 64)
+            for line in wrapped:
+                if y < 0.095:
+                    _finish_page(pdf, fig, ax, page_num)
+                    page_num += 1
+                    fig, ax, y = _start_page(page_num)
+                ax.text(
+                    0.09,
+                    y,
+                    line,
+                    fontsize=11.4 if is_heading else 10.2,
+                    fontweight="bold" if is_heading else "normal",
+                    color="#0A0A0A" if is_heading else "#1F2937",
+                    family="sans-serif",
+                    parse_math=False,
+                )
+                y -= 0.023 if is_heading else 0.0205
+            if is_heading:
+                y -= 0.004
+
+        _finish_page(pdf, fig, ax, page_num)
     return out_path

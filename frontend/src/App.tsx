@@ -18,7 +18,7 @@ import {
   UploadSimple,
   X,
 } from "@phosphor-icons/react";
-import { api } from "./api";
+import { api, CLIENT_ID } from "./api";
 import { AudioBar } from "./components/AudioBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
@@ -188,19 +188,32 @@ export default function App() {
     es.onmessage = (evt) => {
       try {
         const parsed = JSON.parse(evt.data);
+        const evClient = parsed.data?.client_id ? String(parsed.data.client_id) : "";
+        const evThread = parsed.data?.thread_id ? String(parsed.data.thread_id) : "";
+        const isOwnEvent =
+          !evClient ||
+          evClient === CLIENT_ID ||
+          (evThread !== "" && evThread === activeThreadIdRef.current);
+
         if (parsed.type === "gateway_event" && parsed.data) {
           setGatewayEvents((prev) => [parsed.data as GatewayEvent, ...prev.slice(0, 79)]);
         } else if (parsed.type === "voice_transcribed" && parsed.data?.transcript) {
-          setPendingUserText(String(parsed.data.transcript));
-          setLiveStage("Thinking through your files…");
+          if (isOwnEvent) {
+            setPendingUserText(String(parsed.data.transcript));
+            setLiveStage("Thinking through your files…");
+          }
         } else if (parsed.type === "agent_step" && parsed.data?.message) {
-          setLiveStage(String(parsed.data.message));
+          if (isOwnEvent) {
+            setLiveStage(String(parsed.data.message));
+          }
         } else if (parsed.type === "task_progress" && parsed.data?.id) {
-          const step = parsed.data as TaskProgressStep;
-          setLiveSteps((prev) => {
-            const exists = prev.some((s) => s.id === step.id);
-            return exists ? prev.map((s) => (s.id === step.id ? step : s)) : [...prev, step];
-          });
+          if (isOwnEvent) {
+            const step = parsed.data as TaskProgressStep;
+            setLiveSteps((prev) => {
+              const exists = prev.some((s) => s.id === step.id);
+              return exists ? prev.map((s) => (s.id === step.id ? step : s)) : [...prev, step];
+            });
+          }
         } else if (
           parsed.type === "security_incident" ||
           parsed.type === "sync_complete" ||

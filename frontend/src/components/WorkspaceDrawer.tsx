@@ -994,14 +994,20 @@ export function WorkspaceDrawer({
                             {info.meta}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => onRestoreCheckpoint(cp.id)}
-                          className="pressable shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                        >
-                          Restore
-                        </button>
+                        {cp.can_restore === false ? (
+                          <span className="shrink-0 text-[11.5px] font-medium text-[var(--text-tertiary)]">
+                            Baseline
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => onRestoreCheckpoint(cp.id)}
+                            className="pressable shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                          >
+                            Restore
+                          </button>
+                        )}
                       </div>
                     );
                   })}

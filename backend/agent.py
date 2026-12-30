@@ -611,6 +611,9 @@ class BriefcaseAgent:
         args: dict[str, Any],
         created_artifacts: list[dict[str, Any]],
         sources_used: list[dict[str, Any]],
+        *,
+        thread_id: str = "",
+        client_id: str = "",
     ) -> str:
         friendly_stage = {
             "search_vault_memory": "Searching your private file memory…",
@@ -626,8 +629,20 @@ class BriefcaseAgent:
         }.get(name, f"Working on {name}…")
         step_id = f"{name}_{int(time.time() * 1000)}"
         t0 = time.perf_counter()
-        self._emit("agent_step", {"stage": f"tool:{name}", "message": friendly_stage})
-        self._emit("task_progress", {"id": step_id, "label": friendly_stage.rstrip("…"), "status": "running"})
+        self._emit(
+            "agent_step",
+            {"stage": f"tool:{name}", "message": friendly_stage, "thread_id": thread_id, "client_id": client_id},
+        )
+        self._emit(
+            "task_progress",
+            {
+                "id": step_id,
+                "label": friendly_stage.rstrip("…"),
+                "status": "running",
+                "thread_id": thread_id,
+                "client_id": client_id,
+            },
+        )
 
         def _finish_step(ok: bool = True) -> None:
             self._emit(
@@ -637,6 +652,8 @@ class BriefcaseAgent:
                     "label": friendly_stage.rstrip("…"),
                     "status": "done" if ok else "error",
                     "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                    "thread_id": thread_id,
+                    "client_id": client_id,
                 },
             )
 
@@ -976,6 +993,7 @@ class BriefcaseAgent:
         user_text: str,
         speak_response: bool = False,
         thread_id: str | None = None,
+        client_id: str = "",
     ) -> dict[str, Any]:
         """Run a multi-step tool-calling turn with thread history, personal memory, and optional Deepgram voice reply."""
         await self.gw.discover()
@@ -1036,7 +1054,12 @@ class BriefcaseAgent:
                     except json.JSONDecodeError:
                         parsed_args = {}
                     result_str = await self._execute_tool(
-                        fn_name, parsed_args, created_artifacts, sources_used
+                        fn_name,
+                        parsed_args,
+                        created_artifacts,
+                        sources_used,
+                        thread_id=tid,
+                        client_id=client_id,
                     )
                     tools_used.append({"name": fn_name, "args": parsed_args, "result_preview": result_str[:300]})
                     llm_messages.append(
@@ -1089,5 +1112,5 @@ class BriefcaseAgent:
             sources=focused_sources[:4],
             thread_id=tid,
         )
-        self._emit("chat_reply", msg)
+        self._emit("chat_reply", {**msg, "client_id": client_id})
         return msg

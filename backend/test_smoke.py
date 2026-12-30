@@ -126,20 +126,54 @@ print(f'TOTAL={sum(vals):.2f}')
     assert db.delete_document_by_box_id("box-temp-99") is not None
     assert db.get_document(doc["id"]) is None
 
-    # Verify per-IP sliding-window rate limiter blocks excess public calls but spares localhost
+    # Verify formal PDF creation handles multi-page overflow without truncating text
+    from pypdf import PdfReader
+    long_paras = [f"## Section {i}\n\nParagraph {i} contains detailed lease notice terms and itemization for Unit 4B." for i in range(1, 22)]
+    long_paras.append("FINAL_SENTENCE_ON_PAGE_TWO_CONFIRMED")
+    multi_pdf = linux_tools.generate_formal_pdf(
+        filename="Smoke_MultiPage_Notice.pdf",
+        title="MULTI-PAGE FORMAL NOTICE — UNIT 4B",
+        subtitle="Date: December 30, 2026 | To: Maple Grove Properties LLC",
+        body_paragraphs=long_paras,
+    )
+    reader = PdfReader(str(multi_pdf))
+    assert len(reader.pages) >= 2, f"Expected multi-page PDF, got {len(reader.pages)} page(s)"
+    multi_txt = linux_tools.extract_text_from_file(multi_pdf)
+    assert "FINAL_SENTENCE_ON_PAGE_TWO_CONFIRMED" in multi_txt, "Multi-page PDF truncated final line"
+
+    # Verify AST sandbox blocks RCE, gateway bypass, DB reads, and path traversal
+    for bad_code in (
+        "import subprocess\nsubprocess.run(['id'])",
+        "import urllib.request\nurllib.request.urlopen('http://sprite.internal/v1/gateway/list')",
+        "open('/home/sprite/.briefcase/briefcase.db').read()",
+        "import os\nos.system('ls')",
+        "open('../../etc/passwd').read()",
+    ):
+        res_bad = linux_tools.run_python_analysis(bad_code, job_name="sandbox_probe")
+        assert not res_bad["ok"] and res_bad["exit_code"] == 403, f"Sandbox failed to block: {bad_code}"
+
+    # Verify per-IP sliding-window rate limiter blocks spoofed 127.0.0.1 unless is_local=True
     from fastapi import HTTPException
     import server
     rl = server.RateLimiter()
-    rl.check("127.0.0.1", "chat", limit=1, window_sec=60)
-    rl.check("127.0.0.1", "chat", limit=1, window_sec=60)  # localhost never throttled
-    rl.check("203.0.113.10", "chat", limit=2, window_sec=60)
-    rl.check("203.0.113.10", "chat", limit=2, window_sec=60)
-    blocked_429 = False
+    rl.check("127.0.0.1", "chat", limit=1, window_sec=60, is_local=True)
+    rl.check("127.0.0.1", "chat", limit=1, window_sec=60, is_local=True)  # true loopback exempt
+    rl.check("127.0.0.1", "chat", limit=1, window_sec=60, is_local=False)  # spoofed header NOT exempt
+    spoof_blocked = False
     try:
-        rl.check("203.0.113.10", "chat", limit=2, window_sec=60)
+        rl.check("127.0.0.1", "chat", limit=1, window_sec=60, is_local=False)
     except HTTPException as exc:
-        blocked_429 = exc.status_code == 429
-    assert blocked_429, "Rate limiter failed to raise 429 on excess public IP traffic"
+        spoof_blocked = exc.status_code == 429
+    assert spoof_blocked, "Rate limiter allowed spoofed 127.0.0.1 bypass"
+
+    # Verify historical baseline checkpoints are protected from public restore
+    db.set_kv("protected_baseline_version", 14)
+    db.set_kv("protected_baseline_ms", 1798628000000)
+    assert not server._is_checkpoint_restorable("v1")
+    assert not server._is_checkpoint_restorable("v14")
+    assert server._is_checkpoint_restorable("v15")
+    assert not server._is_checkpoint_restorable("pre-ingest-1798446026")
+    assert server._is_checkpoint_restorable("pre-ingest-1798629999")
 
     print("ALL SMOKE CHECKS PASSED!")
 
