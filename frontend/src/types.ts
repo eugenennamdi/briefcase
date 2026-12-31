@@ -70,6 +70,9 @@ export interface VaultDocument {
     key_warning?: string;
     checkpoint_id?: string;
     incident_id?: number;
+    stt_model?: string;
+    stt_confidence?: number;
+    audio_duration_sec?: number;
   };
   pinecone_indexed: boolean;
   updated_at: number;
@@ -201,7 +204,14 @@ export interface ChatMessage {
   thread_id?: string;
   role: "user" | "assistant" | "incident";
   content: string;
-  tools: Array<{ name: string; args: Record<string, unknown>; result_preview: string }>;
+  tools: Array<{
+    name: string;
+    args: Record<string, unknown>;
+    result_preview: string;
+    code_preview?: string;
+    stdout_preview?: string;
+    latency_ms?: number;
+  }>;
   audio_filename: string;
   artifacts: ArtifactItem[];
   sources?: SourceCitation[];

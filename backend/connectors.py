@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -187,16 +188,43 @@ class SpritesGateway:
         req_headers.pop("authorization", None)
 
         t0 = time.perf_counter()
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            resp = await client.request(
-                method.upper(),
-                url,
-                params=params,
-                json=json_body,
-                content=content,
-                files=files,
-                headers=req_headers,
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                resp = await client.request(
+                    method.upper(),
+                    url,
+                    params=params,
+                    json=json_body,
+                    content=content,
+                    files=files,
+                    headers=req_headers,
+                )
+        except httpx.TimeoutException as exc:
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            ev = db.log_gateway_event(
+                provider=connector.name or connector.provider,
+                method=method.upper(),
+                path=clean_path or "/",
+                status_code=504,
+                latency_ms=elapsed_ms,
+                blocked=False,
+                detail=f"Timeout: {exc}"[:300],
             )
+            self._emit("gateway_event", ev)
+            raise GatewayError(connector.name or connector.provider, 504, "Upstream gateway request timed out") from exc
+        except httpx.HTTPError as exc:
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            ev = db.log_gateway_event(
+                provider=connector.name or connector.provider,
+                method=method.upper(),
+                path=clean_path or "/",
+                status_code=502,
+                latency_ms=elapsed_ms,
+                blocked=False,
+                detail=str(exc)[:300],
+            )
+            self._emit("gateway_event", ev)
+            raise GatewayError(connector.name or connector.provider, 502, "Upstream gateway connection failed") from exc
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         body_preview = ""
         if resp.status_code >= 400:
@@ -241,13 +269,24 @@ class SpritesGateway:
         return c
 
     async def box_list_folder(self, folder_id: str = "0") -> list[dict[str, Any]]:
-        resp = await self.request(
-            self._box(),
-            "GET",
-            f"/2.0/folders/{folder_id}/items",
-            params={"fields": "id,name,type,size,modified_at,parent", "limit": 100},
-        )
-        return resp.json().get("entries", [])
+        entries: list[dict[str, Any]] = []
+        offset = 0
+        limit = 100
+        while True:
+            resp = await self.request(
+                self._box(),
+                "GET",
+                f"/2.0/folders/{folder_id}/items",
+                params={"fields": "id,name,type,size,modified_at,etag,parent", "limit": limit, "offset": offset},
+            )
+            body = resp.json()
+            batch = body.get("entries", [])
+            entries.extend(batch)
+            total = int(body.get("total_count") or len(entries))
+            offset += len(batch)
+            if not batch or offset >= total or offset >= 1000:
+                break
+        return entries
 
     async def box_ensure_folder(self, name: str, parent_id: str = "0") -> str:
         entries = await self.box_list_folder(parent_id)
@@ -308,17 +347,24 @@ class SpritesGateway:
         except GatewayError as err:
             # If file already exists (409 item_name_in_use), upload a new version to /upload/files/{id}/content
             if err.status_code == 409:
-                entries = await self.box_list_folder(folder_id)
-                existing = next(
-                    (
-                        e
-                        for e in entries
-                        if e.get("type") == "file"
-                        and str(e.get("name", "")).lower() == filename.lower()
-                    ),
-                    None,
-                )
-                if existing:
+                conflict_id = ""
+                m_conf = re.search(r'"conflicts"\s*:\s*\{[^{}]*"id"\s*:\s*"(\d+)"', str(err))
+                if m_conf:
+                    conflict_id = m_conf.group(1)
+                if not conflict_id:
+                    entries = await self.box_list_folder(folder_id)
+                    existing = next(
+                        (
+                            e
+                            for e in entries
+                            if e.get("type") == "file"
+                            and str(e.get("name", "")).lower() == filename.lower()
+                        ),
+                        None,
+                    )
+                    if existing:
+                        conflict_id = str(existing["id"])
+                if conflict_id:
                     v_files = [
                         ("attributes", (None, json.dumps({"name": filename}), "application/json")),
                         ("file", (filename, data, content_type)),
@@ -326,7 +372,7 @@ class SpritesGateway:
                     resp2 = await self.request(
                         self._box(),
                         "POST",
-                        f"/upload/files/{existing['id']}/content",
+                        f"/upload/files/{conflict_id}/content",
                         files=v_files,
                         timeout=90.0,
                     )
@@ -394,15 +440,33 @@ class SpritesGateway:
             "duration": data.get("metadata", {}).get("duration", 0.0),
         }
 
+    @staticmethod
+    def _clean_for_speech(text: str, max_chars: int = 1850) -> str:
+        """Strip markdown syntax & truncate cleanly at a sentence boundary for natural Deepgram Aura TTS."""
+        s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text or "")
+        s = re.sub(r"```[\s\S]*?```", " ", s)
+        s = re.sub(r"(?m)^\s*[-*•]\s+", "", s)
+        s = s.replace("_", " ")
+        s = re.sub(r"[#*`>|~]", "", s)
+        s = re.sub(r"\s+", " ", s).strip()
+        if len(s) <= max_chars:
+            return s
+        clipped = s[:max_chars]
+        last_end = max(clipped.rfind(". "), clipped.rfind("! "), clipped.rfind("? "))
+        if last_end > max_chars // 2:
+            return clipped[: last_end + 1].strip()
+        return clipped.rsplit(" ", 1)[0].strip()
+
     async def deepgram_speak(
-        self, text: str, model: str = "aura-2-thalia-en"
+        self, text: str, model: str = "aura-2-thalia-en", max_chars: int = 1850
     ) -> bytes:
+        clean_text = self._clean_for_speech(text, max_chars=max_chars)
         resp = await self.request(
             self._deepgram(),
             "POST",
             "/v1/speak",
             params={"model": model, "encoding": "mp3"},
-            json_body={"text": text[:2000]},
+            json_body={"text": clean_text},
             headers={"Content-Type": "application/json"},
             timeout=90.0,
         )
@@ -427,27 +491,34 @@ class SpritesGateway:
         return resp.json().get("indexes", [])
 
     async def pinecone_embed(self, texts: list[str], input_type: str = "passage") -> list[list[float]]:
-        """Generate dense embeddings using Pinecone hosted inference through the connector."""
-        resp = await self.request(
-            self._pinecone(),
-            "POST",
-            "/embed",
-            headers={
-                "Content-Type": "application/json",
-                "X-Pinecone-API-Version": "2025-04",
-            },
-            json_body={
-                "model": "llama-text-embed-v2",
-                "parameters": {"input_type": input_type, "truncate": "END"},
-                "inputs": [{"text": t[:3500]} for t in texts],
-            },
-        )
-        return [item["values"] for item in resp.json().get("data", [])]
+        """Generate dense embeddings using Pinecone hosted inference through the connector (batched <= 50)."""
+        all_vecs: list[list[float]] = []
+        for i in range(0, len(texts), 50):
+            batch = texts[i : i + 50]
+            resp = await self.request(
+                self._pinecone(),
+                "POST",
+                "/embed",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Pinecone-API-Version": "2025-04",
+                },
+                json_body={
+                    "model": "llama-text-embed-v2",
+                    "parameters": {"input_type": input_type, "truncate": "END"},
+                    "inputs": [{"text": t[:3500]} for t in batch],
+                },
+            )
+            all_vecs.extend(item["values"] for item in resp.json().get("data", []))
+        return all_vecs
 
     async def pinecone_ensure_index(self) -> str:
+        if getattr(self, "_pinecone_index_ready", False):
+            return PINECONE_INDEX
         indexes = await self.pinecone_list_indexes()
         for idx in indexes:
             if idx.get("name") == PINECONE_INDEX:
+                self._pinecone_index_ready = True
                 return PINECONE_INDEX
         await self.request(
             self._pinecone(),
@@ -464,12 +535,12 @@ class SpritesGateway:
                 "spec": {"serverless": {"cloud": "aws", "region": "us-east-1"}},
             },
         )
-        # Wait briefly for serverless index readiness
         for _ in range(15):
             await asyncio.sleep(1.5)
             indexes = await self.pinecone_list_indexes()
             found = next((i for i in indexes if i.get("name") == PINECONE_INDEX), None)
             if found and found.get("status", {}).get("ready"):
+                self._pinecone_index_ready = True
                 break
         return PINECONE_INDEX
 
@@ -518,6 +589,52 @@ class SpritesGateway:
         )
         return len(vectors)
 
+    async def pinecone_rerank(
+        self, query: str, hits: list[dict[str, Any]], top_n: int = 5
+    ) -> list[dict[str, Any]]:
+        """Two-stage precision retrieval using Pinecone Hosted Rerank (bge-reranker-v2-m3)."""
+        if len(hits) <= 1 or not query.strip():
+            return hits[:top_n]
+        docs_payload = [
+            {
+                "id": str(h.get("id") or idx),
+                "text": f"{h.get('filename', '')} — {h.get('summary', '')}\n{h.get('text', '')}"[:1800],
+            }
+            for idx, h in enumerate(hits)
+        ]
+        try:
+            resp = await self.request(
+                self._pinecone(),
+                "POST",
+                "/rerank",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Pinecone-API-Version": "2025-04",
+                },
+                json_body={
+                    "model": "bge-reranker-v2-m3",
+                    "query": query[:500],
+                    "top_n": min(top_n, len(hits)),
+                    "return_documents": False,
+                    "parameters": {"truncate": "END"},
+                    "documents": docs_payload,
+                },
+            )
+            reranked: list[dict[str, Any]] = []
+            for item in resp.json().get("data", []):
+                idx = item.get("index")
+                if isinstance(idx, int) and 0 <= idx < len(hits):
+                    merged = dict(hits[idx])
+                    merged["dense_score"] = merged.get("score")
+                    merged["score"] = round(float(item.get("score", merged.get("score", 0.0))), 4)
+                    merged["reranked"] = True
+                    reranked.append(merged)
+            if reranked:
+                return reranked
+        except Exception:
+            pass
+        return hits[:top_n]
+
     async def pinecone_query(
         self, query: str, top_k: int = 5, category: str | None = None
     ) -> list[dict[str, Any]]:
@@ -528,6 +645,7 @@ class SpritesGateway:
         if category:
             filt["category"] = {"$eq": category}
         data_prefix = db.get_kv("pinecone_data_prefix", f"/indexes/{PINECONE_INDEX}")
+        fetch_k = max(top_k * 2, 10)
         resp = await self.request(
             self._pinecone(),
             "POST",
@@ -538,14 +656,14 @@ class SpritesGateway:
             },
             json_body={
                 "vector": vectors[0],
-                "topK": top_k,
+                "topK": fetch_k,
                 "namespace": PINECONE_NAMESPACE,
                 "includeMetadata": True,
                 "filter": filt,
             },
         )
         matches = resp.json().get("matches", [])
-        return [
+        raw_hits = [
             {
                 "id": m.get("id"),
                 "score": round(float(m.get("score", 0.0)), 4),
@@ -553,6 +671,7 @@ class SpritesGateway:
             }
             for m in matches
         ]
+        return await self.pinecone_rerank(query, raw_hits, top_n=top_k)
 
     async def pinecone_upsert_memory(
         self,
@@ -695,13 +814,11 @@ class SpritesGateway:
                     json_body=payload,
                     timeout=90.0,
                 )
-                parts = (
-                    resp.json()
-                    .get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [])
-                )
-                text = "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                cands = resp.json().get("candidates") or []
+                parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                text = "\n".join(
+                    p.get("text", "") for p in parts if p.get("text") and not p.get("thought")
+                ).strip()
                 if text:
                     return text
             except GatewayError as err:
@@ -747,7 +864,8 @@ class SpritesGateway:
                 payload["tool_choice"] = "auto"
             path = "/api/v1/chat/completions" if kind == "openrouter" else "/v1/chat/completions"
             resp = await self.request(conn, "POST", path, json_body=payload, timeout=90.0)
-            msg = resp.json()["choices"][0]["message"]
+            choices = resp.json().get("choices") or []
+            msg = (choices[0].get("message") or {}) if choices else {}
             return {
                 "content": msg.get("content") or "",
                 "tool_calls": msg.get("tool_calls") or [],
@@ -757,23 +875,26 @@ class SpritesGateway:
 
         if kind == "gemini":
             model = os.environ.get("BRIEFCASE_LLM_MODEL", "gemini-2.5-flash")
-            contents = []
+            contents: list[dict[str, Any]] = []
             for m in messages:
                 role = "model" if m["role"] == "assistant" else "user"
                 if m["role"] == "tool":
-                    contents.append(
-                        {
-                            "role": "user",
-                            "parts": [
-                                {
-                                    "functionResponse": {
-                                        "name": m.get("name", "tool"),
-                                        "response": {"result": m.get("content", "")},
-                                    }
-                                }
-                            ],
+                    fn_part = {
+                        "functionResponse": {
+                            "name": m.get("name", "tool"),
+                            "response": {"result": m.get("content", "")},
                         }
-                    )
+                    }
+                    # Coalesce parallel tool results into ONE user turn (Gemini returns HTTP 400 otherwise)
+                    if (
+                        contents
+                        and contents[-1]["role"] == "user"
+                        and contents[-1]["parts"]
+                        and "functionResponse" in contents[-1]["parts"][0]
+                    ):
+                        contents[-1]["parts"].append(fn_part)
+                    else:
+                        contents.append({"role": "user", "parts": [fn_part]})
                 elif m.get("gemini_parts"):
                     contents.append({"role": "model", "parts": m["gemini_parts"]})
                 elif m.get("tool_calls"):
@@ -782,15 +903,26 @@ class SpritesGateway:
                         parts.append({"text": m["content"]})
                     for tc in m["tool_calls"]:
                         fn = tc["function"]
-                        args = (
-                            json.loads(fn["arguments"])
-                            if isinstance(fn["arguments"], str)
-                            else fn["arguments"]
-                        )
+                        raw_a = fn.get("arguments", {})
+                        try:
+                            args = json.loads(raw_a) if isinstance(raw_a, str) else raw_a
+                        except Exception:
+                            args = {}
+                        if not isinstance(args, dict):
+                            args = {}
                         parts.append({"functionCall": {"name": fn["name"], "args": args}})
                     contents.append({"role": "model", "parts": parts})
                 else:
-                    contents.append({"role": role, "parts": [{"text": str(m.get("content", ""))}]})
+                    text_part = {"text": str(m.get("content", ""))}
+                    if (
+                        contents
+                        and contents[-1]["role"] == role
+                        and contents[-1]["parts"]
+                        and "text" in contents[-1]["parts"][0]
+                    ):
+                        contents[-1]["parts"].append(text_part)
+                    else:
+                        contents.append({"role": role, "parts": [text_part]})
             payload = {
                 "contents": contents,
                 "generationConfig": {"temperature": temperature},
@@ -835,21 +967,26 @@ class SpritesGateway:
             if last_err is not None:
                 raise last_err
             data = resp.json()
-            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            cands = data.get("candidates") or []
+            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
             text_chunks = []
             tool_calls = []
             for idx, p in enumerate(parts):
-                if "text" in p:
+                if "text" in p and not p.get("thought"):
                     text_chunks.append(p["text"])
                 if "functionCall" in p:
                     fc = p["functionCall"]
+                    fc_name = fc.get("name")
+                    if not fc_name:
+                        continue
+                    fc_args = fc.get("args")
                     tool_calls.append(
                         {
                             "id": f"call_{idx}_{int(time.time()*1000)}",
                             "type": "function",
                             "function": {
-                                "name": fc["name"],
-                                "arguments": json.dumps(fc.get("args", {})),
+                                "name": fc_name,
+                                "arguments": json.dumps(fc_args if isinstance(fc_args, dict) else {}),
                             },
                         }
                     )
@@ -863,32 +1000,37 @@ class SpritesGateway:
 
         # Anthropic connector
         model = os.environ.get("BRIEFCASE_LLM_MODEL", "claude-sonnet-4-5")
-        anth_msgs = []
+        anth_msgs: list[dict[str, Any]] = []
         for m in messages:
             if m["role"] == "tool":
-                anth_msgs.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": m.get("tool_call_id", "call_0"),
-                                "content": str(m.get("content", "")),
-                            }
-                        ],
-                    }
-                )
+                tr_blk = {
+                    "type": "tool_result",
+                    "tool_use_id": m.get("tool_call_id", "call_0"),
+                    "content": str(m.get("content", "")),
+                }
+                if (
+                    anth_msgs
+                    and anth_msgs[-1]["role"] == "user"
+                    and isinstance(anth_msgs[-1]["content"], list)
+                    and anth_msgs[-1]["content"]
+                    and anth_msgs[-1]["content"][0].get("type") == "tool_result"
+                ):
+                    anth_msgs[-1]["content"].append(tr_blk)
+                else:
+                    anth_msgs.append({"role": "user", "content": [tr_blk]})
             elif m.get("tool_calls"):
                 blocks = []
                 if m.get("content"):
                     blocks.append({"type": "text", "text": m["content"]})
                 for tc in m["tool_calls"]:
                     fn = tc["function"]
-                    args = (
-                        json.loads(fn["arguments"])
-                        if isinstance(fn["arguments"], str)
-                        else fn["arguments"]
-                    )
+                    raw_a = fn.get("arguments", {})
+                    try:
+                        args = json.loads(raw_a) if isinstance(raw_a, str) else raw_a
+                    except Exception:
+                        args = {}
+                    if not isinstance(args, dict):
+                        args = {}
                     blocks.append(
                         {"type": "tool_use", "id": tc["id"], "name": fn["name"], "input": args}
                     )
@@ -1017,7 +1159,10 @@ class SpritesGateway:
         )
         self._emit("gateway_event", ev)
         cps = await self.list_checkpoints()
-        cp_id = cps[0]["id"] if cps else safe_name
+        matched = next((c for c in cps if c.get("comment") == safe_name or c.get("id") == safe_name), None)
+        if not matched and cps:
+            matched = max(cps, key=lambda c: float(c.get("created_at") or 0))
+        cp_id = matched["id"] if matched else safe_name
         result = {"checkpoint_id": cp_id, "comment": safe_name, "latency_ms": elapsed_ms}
         self._emit("checkpoint_created", result)
         return result

@@ -1,7 +1,8 @@
-import { useEffect, useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ArrowSquareOut, ChatCircleText, Warning, X } from "@phosphor-icons/react";
 import { AudioBar } from "./AudioBar";
 import { FileTypeIcon, formatCategory, isAudioFile, isImageFile } from "./FileTypeIcon";
+import { MarkdownText } from "./MarkdownText";
 import type { VaultDocument } from "../types";
 
 interface DocumentPeekModalProps {
@@ -48,23 +49,49 @@ function formatHeadingCase(text: string): string {
     .split(/(\s+)/)
     .map((tok) => {
       if (!tok.trim() || tok === "·" || tok === "&") return tok;
+      if (tok.toLowerCase() === "fly.io") return "Fly.io";
       const core = tok.replace(/^[(["']+|[,.;:)\]"']+$/g, "");
       if (ACRONYMS.has(core.toUpperCase()) || /^\d+[A-Za-z]$/.test(core)) {
         return tok.toUpperCase();
       }
-      return tok.replace(/[A-Za-z]+/, (w) => w[0].toUpperCase() + w.slice(1).toLowerCase());
+      return tok.replace(/[A-Za-z]+/g, (w) => {
+        if (ACRONYMS.has(w.toUpperCase())) return w.toUpperCase();
+        return w[0].toUpperCase() + w.slice(1).toLowerCase();
+      });
     })
-    .join("");
+    .join("")
+    .replace(/\s{2,}/g, " ");
+}
+
+function dedentAndUnwrap(raw: string): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const indents = lines
+    .filter((l) => l.trim().length > 0)
+    .map((l) => l.length - l.trimStart().length);
+  const minIndent = indents.length ? Math.min(...indents) : 0;
+  const dedented = lines.map((l) => (l.length >= minIndent ? l.slice(minIndent) : l));
+
+  const merged: string[] = [];
+  for (const line of dedented) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      merged.push("");
+      continue;
+    }
+    const extraIndent = line.length - line.trimStart().length;
+    const isList = /^(?:\d+\.\s|[-*•]\s)/.test(trimmed);
+    // Only unwrap lines indented noticeably deeper than the base margin (wrapped clause continuations)
+    if (extraIndent >= 2 && !isList && merged.length > 0 && merged[merged.length - 1] !== "") {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${trimmed}`;
+    } else {
+      merged.push(trimmed);
+    }
+  }
+  return merged.join("\n").replace(/->/g, "→").trim();
 }
 
 function parseDocumentText(raw: string): DocBlock[] {
-  const normalized = raw
-    .replace(/\r\n/g, "\n")
-    // Unwrap PDF soft line breaks where continuation lines are indented
-    .replace(/\n[ \t]+(?!(?:\d+\.\s|[-*•]\s))/g, " ")
-    .replace(/->/g, "→")
-    .trim();
-
+  const normalized = dedentAndUnwrap(raw);
   if (!normalized) return [];
 
   const rawLines = normalized
@@ -123,11 +150,14 @@ function parseDocumentText(raw: string): DocBlock[] {
       }
     }
 
-    // 3. Monetary line item or total (colon- or space-delimited, e.g. "Base Fare: $412.00" or "SF Sales Tax (8.625%) $3.00")
+    // 3. Monetary line item or total (handles colon or space-delimited, markdown **, discounts)
+    const strippedMoneyLine = line.replace(/^[-*•]\s+/, "").replace(/\*\*/g, "").trim();
     const moneyMatch =
-      line.match(/^([^:]{2,56}):\s*(\$[\d,]+(?:\.\d{2})?)$/) ||
-      (!/^\d+\.\s/.test(line) && !line.includes(":") && !/[.!?]\s/.test(line)
-        ? line.match(/^([^!?\n]{2,52}?)\s+(\$[\d,]+(?:\.\d{2})?)$/)
+      strippedMoneyLine.match(/^([^:]{2,56}):\s*(-?[$€£][\d,]+(?:\.\d{2})?)$/) ||
+      (!/^\d+\.\s/.test(strippedMoneyLine) &&
+      !strippedMoneyLine.includes(":") &&
+      !/[!?]\s/.test(strippedMoneyLine)
+        ? strippedMoneyLine.match(/^([^!?\n]{2,52}?)\s+(-?[$€£][\d,]+(?:\.\d{2})?)$/)
         : null);
     if (moneyMatch) {
       flushMeta();
@@ -170,9 +200,9 @@ function parseDocumentText(raw: string): DocBlock[] {
       return;
     }
 
-    // 6. Single metadata key:value line (Category, Route, Tracking, Status, Payment, etc.)
+    // 6. Single metadata key:value line (Category, Property, Confirmation, Payment, etc.)
     const kvMatch = line.match(
-      /^(Category|Route|Tracking|Status|Date|Receipt ID|Invoice #|Folio #|Payment|Payment Method|Landlord|Effective Date|Client|Contact):\s*(.+)$/i
+      /^(Category|Route|Tracking|Status|Date|Due Date|Receipt ID|Receipt #|Invoice #|Folio #|Confirmation|Property|Address|Merchant|Vendor|Payment|Payment Method|Landlord|Effective Date|Client|Contact):\s*(.+)$/i
     );
     if (kvMatch) {
       flushItems();
@@ -205,24 +235,34 @@ export function DocumentPeekModal({
   onClose,
   onAskAboutFile,
 }: DocumentPeekModalProps) {
-  useEffect(() => {
-    if (!doc) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [doc, onClose]);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const lowerName = (doc?.name || "").toLowerCase();
+  const isRawCode = lowerName.endsWith(".json") || lowerName.endsWith(".csv");
+  const isMarkdown = lowerName.endsWith(".md");
+  const canRenderInlineImg = isImageFile(lowerName) && !lowerName.endsWith(".heic") && !imgFailed;
 
   const blocks = useMemo(
-    () => (doc?.extracted_text ? parseDocumentText(doc.extracted_text) : []),
-    [doc?.extracted_text]
+    () => (doc?.extracted_text && !isRawCode && !isMarkdown ? parseDocumentText(doc.extracted_text) : []),
+    [doc?.extracted_text, isRawCode, isMarkdown]
   );
 
   if (!doc) return null;
 
+  const sttConf =
+    typeof doc.metadata?.stt_confidence === "number" && doc.metadata.stt_confidence > 0
+      ? `${Math.round(doc.metadata.stt_confidence * 100)}% confidence`
+      : "";
+  const audioDur =
+    typeof doc.metadata?.audio_duration_sec === "number" && doc.metadata.audio_duration_sec > 0
+      ? `${Math.round(doc.metadata.audio_duration_sec)}s`
+      : "";
+
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={doc.name}
       className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--bg-backdrop)] p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
     >
@@ -283,11 +323,12 @@ export function DocumentPeekModal({
           )}
 
           {/* Inline original photo preview for receipt/screenshot images */}
-          {isImageFile(doc.name) && (
+          {canRenderInlineImg && (
             <div className="overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
               <img
-                src={`/api/documents/${doc.id}/file`}
+                src={`/api/documents/${doc.id}/file?v=${Math.floor(doc.updated_at || 0)}`}
                 alt={doc.name}
+                onError={() => setImgFailed(true)}
                 className="framed-media mx-auto max-h-72 w-auto rounded-xl object-contain"
               />
             </div>
@@ -295,12 +336,25 @@ export function DocumentPeekModal({
 
           {/* Inline audio player for voice memos dropped into Box */}
           {isAudioFile(doc.name) && (
-            <AudioBar src={`/api/documents/${doc.id}/file`} label="Voice memo" />
+            <div className="space-y-1.5">
+              <AudioBar src={`/api/documents/${doc.id}/file`} label="Voice memo" />
+              <p className="px-1 text-[11px] text-[var(--text-tertiary)]">
+                Transcribed by Deepgram Nova-3
+                {sttConf ? ` · ${sttConf}` : ""}
+                {audioDur ? ` · ${audioDur}` : ""}
+              </p>
+            </div>
           )}
 
           {/* Formatted Document Sheet */}
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 sm:p-5">
-            {blocks.length === 0 ? (
+            {isRawCode ? (
+              <pre className="font-mono-num overflow-x-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-[var(--text-primary)]">
+                {doc.extracted_text}
+              </pre>
+            ) : isMarkdown ? (
+              <MarkdownText content={doc.extracted_text} />
+            ) : blocks.length === 0 ? (
               <p className="text-[13px] text-[var(--text-tertiary)]">
                 No readable text found in this document.
               </p>
@@ -431,15 +485,28 @@ export function DocumentPeekModal({
 
         {/* Footer */}
         <div className="safe-pb flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 pt-3 sm:px-5 sm:py-3">
-          <a
-            href={`/api/documents/${doc.id}/file`}
-            target="_blank"
-            rel="noreferrer"
-            className="pressable inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            Open original
-            <ArrowSquareOut size={13} weight="bold" />
-          </a>
+          <div className="flex items-center gap-3.5">
+            <a
+              href={`/api/documents/${doc.id}/file`}
+              target="_blank"
+              rel="noreferrer"
+              className="pressable inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              Open original
+              <ArrowSquareOut size={13} weight="bold" />
+            </a>
+            {doc.box_file_id && (
+              <a
+                href={`https://app.box.com/file/${encodeURIComponent(doc.box_file_id)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="pressable hidden items-center gap-1 text-xs font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)] sm:inline-flex"
+              >
+                Open in Box
+                <ArrowSquareOut size={12} weight="bold" />
+              </a>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"

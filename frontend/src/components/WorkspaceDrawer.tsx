@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowSquareOut,
   ArrowsClockwise,
   ChartBar,
   Check,
@@ -113,7 +114,11 @@ function describeGatewayEvent(ev: GatewayEvent): { provider: string; action: str
   else if (rawProv.includes("box")) provider = "Box";
   else if (rawProv.includes("pinecone")) provider = "Pinecone";
   else if (rawProv.includes("deepgram")) provider = "Deepgram";
+  else if (rawProv.includes("sprite-env")) provider = "Sprite";
+  else if (rawProv.includes("sprite-egress")) provider = "Egress";
 
+  if (rawProv.includes("sprite-env") && path.startsWith("create/")) return { provider, action: "Save snapshot" };
+  if (rawProv.includes("sprite-egress")) return { provider, action: `Blocked ${path.replace(/^https?:\/\//, "")}` };
   if (path.includes("generateContent")) return { provider, action: "Generate reply" };
   if (path.includes("/collaborations")) return { provider, action: "GET /collaborations" };
   if (path.includes("/shared_items")) return { provider, action: "GET /shared_items" };
@@ -123,7 +128,8 @@ function describeGatewayEvent(ev: GatewayEvent): { provider: string; action: str
   if (path.includes("/folders")) return { provider, action: `${ev.method} folder` };
   if (path.includes("/files/") && path.includes("/content")) return { provider, action: "Download file" };
   if (path.includes("/embed")) return { provider, action: "Embed text" };
-  if (path.includes("/vectors/query")) return { provider, action: "Search memory" };
+  if (path.includes("/rerank")) return { provider, action: "Rerank results" };
+  if (path.endsWith("/query") || path.includes("/vectors/query")) return { provider, action: "Search memory" };
   if (path.includes("/vectors/upsert")) return { provider, action: "Index memory" };
   if (path.includes("/vectors/delete")) return { provider, action: "Forget memory" };
   if (path.includes("/v1/speak")) return { provider, action: "Synthesize speech" };
@@ -142,6 +148,7 @@ export function WorkspaceDrawer({
   documents,
   artifacts,
   briefings,
+  incidents,
   memories,
   threads,
   activeThreadId,
@@ -174,17 +181,16 @@ export function WorkspaceDrawer({
   const [memText, setMemText] = useState("");
   const [memDue, setMemDue] = useState("");
   const [savingMem, setSavingMem] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
   const [backedUp, setBackedUp] = useState(false);
+  const backupTimerRef = useRef<number | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    return () => {
+      if (backupTimerRef.current !== null) window.clearTimeout(backupTimerRef.current);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, []);
 
   if (!open) return null;
 
@@ -197,20 +203,39 @@ export function WorkspaceDrawer({
   const conns = status?.connectors;
   const checkpoints = status?.checkpoints ?? [];
   const visibleCheckpoints = showAllSnapshots ? checkpoints.slice(0, 10) : checkpoints.slice(0, 3);
-  const networkRules = status?.network_policy?.rules?.length ?? 0;
-  const auditEvents = (status?.egress_audit ?? []).filter(
+  const hasDenyEgressRule = (status?.network_policy?.rules ?? []).some(
+    (r) => String(r.action || "").toLowerCase() === "deny"
+  );
+  const flyAuditEvents = (status?.egress_audit ?? []).filter(
     (r) => r.type !== "egress_audit_status"
   );
+  const blockedGatewayEvents = gatewayEvents.filter((ev) => ev.blocked || ev.status_code === 403);
+  const totalBlockedCount = flyAuditEvents.length + blockedGatewayEvents.length;
+  const briefingCron = (status?.automations ?? []).find((a) => a.name === "morning-briefing") ?? status?.automations?.[0];
+  const llmLabel = conns?.llm_provider
+    ? conns.llm_provider.charAt(0).toUpperCase() + conns.llm_provider.slice(1)
+    : "LLM";
+  const probeAllPassed = probeResult
+    ? probeResult.environment.secret_env_vars_found === 0 &&
+      probeResult.egress_probe.blocked &&
+      probeResult.box_policy_probe.blocked
+    : false;
+  const boxSharingBlocked = probeResult
+    ? probeResult.box_policy_probe.blocked
+    : blockedGatewayEvents.some((ev) => ev.path.includes("/collaborations") || ev.path.includes("/shared_items"));
 
   const connectedApps = [
-    { name: "Box", role: "Files & folders", ok: !!conns?.has_box },
-    { name: "Pinecone", role: "Private memory", ok: !!conns?.has_pinecone },
-    { name: "Deepgram", role: "Voice & briefings", ok: !!conns?.has_deepgram },
-    { name: "Gemini", role: "Reasoning", ok: !!conns?.llm_provider },
+    { name: "Box", role: "OAuth · /Vault & /Organized", ok: !!conns?.has_box },
+    { name: "Pinecone", role: "Embed + Rerank · 2 namespaces", ok: !!conns?.has_pinecone },
+    { name: "Deepgram", role: "Nova-3 STT · Aura-2 TTS", ok: !!conns?.has_deepgram },
+    { name: llmLabel, role: "Reasoning & Vision OCR", ok: !!conns?.llm_provider },
   ];
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Workspace panel"
       className="fixed inset-0 z-40 flex justify-end bg-[var(--bg-backdrop)] p-0 backdrop-blur-xs sm:p-3"
       onClick={onClose}
     >
@@ -229,13 +254,16 @@ export function WorkspaceDrawer({
               type="button"
               onClick={onClose}
               aria-label="Close workspace panel"
-              className="pressable hover-surface -mr-1.5 flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+              className="pressable hover-surface -mr-1.5 flex h-9 w-9 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] sm:h-8 sm:w-8"
             >
               <X size={16} weight="bold" />
             </button>
           </div>
 
-          <nav className="mt-3 flex items-center gap-4 sm:gap-6" aria-label="Workspace sections">
+          <nav
+            className="mt-3 flex items-center gap-3.5 overflow-x-auto whitespace-nowrap sm:gap-6"
+            aria-label="Workspace sections"
+          >
             {(
               [
                 { id: "files", label: "Files", count: readyDocs.length },
@@ -315,10 +343,11 @@ export function WorkspaceDrawer({
                   ) : (
                     <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                       {readyDocs.map((doc) => (
-                        <article
+                        <button
                           key={doc.id}
+                          type="button"
                           onClick={() => onPeekDocument(doc)}
-                          className="hover-surface -mx-5 cursor-pointer px-5 py-3.5 transition-colors sm:-mx-6 sm:px-6"
+                          className="hover-surface -mx-5 block w-[calc(100%+2.5rem)] cursor-pointer px-5 py-3.5 text-left transition-colors sm:-mx-6 sm:w-[calc(100%+3rem)] sm:px-6"
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="flex min-w-0 items-start gap-2.5">
@@ -331,8 +360,16 @@ export function WorkspaceDrawer({
                                 <p className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
                                   {doc.name}
                                 </p>
-                                <p className="mt-0.5 text-[11.5px] capitalize text-[var(--text-tertiary)]">
-                                  {formatCategory(doc.category)}
+                                <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--text-tertiary)]">
+                                  <span className="capitalize">{formatCategory(doc.category)}</span>
+                                  <span>·</span>
+                                  <span className="font-mono-num text-[11px]">Box /Vault</span>
+                                  {doc.pinecone_indexed && (
+                                    <>
+                                      <span>·</span>
+                                      <span className="font-mono-num text-[11px]">verified-vault</span>
+                                    </>
+                                  )}
                                 </p>
                               </div>
                             </div>
@@ -355,7 +392,7 @@ export function WorkspaceDrawer({
                               <span>{doc.metadata.key_warning}</span>
                             </div>
                           )}
-                        </article>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -387,9 +424,15 @@ export function WorkspaceDrawer({
                             </span>
                           </div>
                           {art.box_file_id && (
-                            <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">
-                              In Box
-                            </span>
+                            <a
+                              href={`https://app.box.com/file/${encodeURIComponent(art.box_file_id)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-[var(--text-tertiary)] hover:text-[var(--accent-text)]"
+                            >
+                              Box
+                              <ArrowSquareOut size={11} weight="bold" />
+                            </a>
                           )}
                         </div>
 
@@ -460,24 +503,38 @@ export function WorkspaceDrawer({
                     </div>
                   ) : (
                     <div className="divide-y divide-[var(--border-subtle)]">
-                      {blockedDocs.map((doc) => (
-                        <article key={doc.id} className="py-3.5">
-                          <div className="flex items-center gap-2">
-                            <WarningCircle
-                              size={15}
-                              weight="fill"
-                              className="shrink-0 text-[var(--status-danger-text)]"
-                            />
-                            <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                              {doc.name}
+                      {blockedDocs.map((doc) => {
+                        const matchedIncident = incidents.find(
+                          (inc) => inc.id === doc.metadata?.incident_id || inc.filename === doc.name
+                        );
+                        return (
+                          <article key={doc.id} className="py-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <WarningCircle
+                                  size={15}
+                                  weight="fill"
+                                  className="shrink-0 text-[var(--status-danger-text)]"
+                                />
+                                <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                                  {doc.name}
+                                </p>
+                              </div>
+                              <span className="font-mono-num shrink-0 text-[10.5px] text-[var(--text-tertiary)]">
+                                0 vectors
+                              </span>
+                            </div>
+                            <p className="mt-1 pl-[23px] text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                              Quarantined before Pinecone indexing. Saved forensic incident report to Box /Quarantine.
                             </p>
-                          </div>
-                          <p className="mt-1 pl-[23px] text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-                            Quarantined automatically after detecting hidden prompt-injection
-                            instructions. Excluded from your searchable memory.
-                          </p>
-                        </article>
-                      ))}
+                            {matchedIncident?.injection_excerpt && (
+                              <p className="font-mono-num mt-2 ml-[23px] break-words rounded-lg border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--status-danger-text)]">
+                                “{matchedIncident.injection_excerpt.slice(0, 180)}”
+                              </p>
+                            )}
+                          </article>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -560,7 +617,7 @@ export function WorkspaceDrawer({
                           type="date"
                           value={memDue}
                           onChange={(e) => setMemDue(e.target.value)}
-                          className="font-mono-num rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] focus:outline-none"
+                          className="font-mono-num rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[16px] text-[var(--text-secondary)] focus:outline-none sm:text-xs"
                         />
                       ) : (
                         <span className="text-[11px] text-[var(--text-tertiary)]">
@@ -640,26 +697,38 @@ export function WorkspaceDrawer({
               {/* 2. Saved Facts & Preferences */}
               <section>
                 <div className="mb-2.5 flex items-baseline justify-between gap-2">
-                  <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                    Saved facts
-                  </h3>
-                  {conns?.has_box && memories.length > 0 ? (
+                  <div>
+                    <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                      Saved facts
+                    </h3>
+                    <p className="font-mono-num text-[10.5px] text-[var(--text-tertiary)]">
+                      SQLite + Pinecone personal-memory
+                    </p>
+                  </div>
+                  {conns?.has_box && memories.length > 0 && (
                     <button
                       type="button"
+                      disabled={backingUp}
                       onClick={() => {
-                        void onBackupMemories().then(() => {
-                          setBackedUp(true);
-                          window.setTimeout(() => setBackedUp(false), 2000);
-                        });
+                        if (backingUp) return;
+                        setBackingUp(true);
+                        void onBackupMemories()
+                          .then(() => {
+                            setBackedUp(true);
+                            if (backupTimerRef.current !== null) window.clearTimeout(backupTimerRef.current);
+                            backupTimerRef.current = window.setTimeout(() => setBackedUp(false), 3200);
+                          })
+                          .finally(() => setBackingUp(false));
                       }}
-                      className="pressable text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      className={`pressable inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50 ${
+                        backedUp
+                          ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                      }`}
                     >
-                      {backedUp ? "Backed up to Box" : "Back up to Box"}
+                      {backedUp && <Check size={11} weight="bold" />}
+                      {backingUp ? "Backing up…" : backedUp ? "Saved to Box" : "Back up to Box"}
                     </button>
-                  ) : (
-                    <span className="text-[11.5px] text-[var(--text-tertiary)]">
-                      Cross-chat memory
-                    </span>
                   )}
                 </div>
 
@@ -703,11 +772,12 @@ export function WorkspaceDrawer({
                   </h3>
                   <button
                     type="button"
+                    disabled={busyAction !== null}
                     onClick={() => {
                       onNewChat();
                       onClose();
                     }}
-                    className="pressable text-[12px] font-medium text-[var(--accent-text)] hover:underline"
+                    className="pressable text-[12px] font-medium text-[var(--accent-text)] hover:underline disabled:opacity-45"
                   >
                     New chat
                   </button>
@@ -728,11 +798,12 @@ export function WorkspaceDrawer({
                         >
                           <button
                             type="button"
+                            disabled={busyAction !== null}
                             onClick={() => {
                               onSelectThread(th.id);
                               onClose();
                             }}
-                            className="min-w-0 flex-1 text-left"
+                            className="min-w-0 flex-1 text-left disabled:opacity-50"
                           >
                             <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
                               {th.title}
@@ -769,8 +840,16 @@ export function WorkspaceDrawer({
                     Daily catch-up
                   </p>
                   <p className="mt-0.5 text-[12px] text-[var(--text-secondary)]">
-                    Recorded every morning at 07:30 UTC and saved to Box.
+                    Deepgram Aura-2 · normalized with ffmpeg · saved to Box /Briefings.
                   </p>
+                  {briefingCron && (
+                    <p className="font-mono-num mt-1.5 text-[11px] text-[var(--text-tertiary)]">
+                      Cron 07:30 UTC · sleep_if_woken
+                      {briefingCron.last_finished_at
+                        ? ` · last run ${formatTimestamp(String(briefingCron.last_finished_at))} (exit ${String(briefingCron.last_exit_code ?? 0)})`
+                        : ""}
+                    </p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -868,7 +947,7 @@ export function WorkspaceDrawer({
                       </dd>
                     </div>
                     <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                      {networkRules > 0 ? "Blocked" : "Default"}
+                      {hasDenyEgressRule ? "Blocked" : "Default"}
                     </span>
                   </div>
 
@@ -882,7 +961,11 @@ export function WorkspaceDrawer({
                       </dd>
                     </div>
                     <span className="font-mono-num text-[13px] font-medium text-[var(--text-primary)]">
-                      Blocked (403)
+                      {!conns?.has_box
+                        ? "Offline"
+                        : boxSharingBlocked
+                          ? "Blocked (403)"
+                          : "Unverified"}
                     </span>
                   </div>
                 </dl>
@@ -890,15 +973,40 @@ export function WorkspaceDrawer({
                 {probeResult && (
                   <div className="enter-up mt-3 rounded-[10px] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                     <p className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                      <Check size={13} weight="bold" className="text-[var(--accent-solid)]" />
-                      All checks passed
+                      {probeAllPassed ? (
+                        <Check size={13} weight="bold" className="text-[var(--accent-solid)]" />
+                      ) : (
+                        <WarningCircle size={13} weight="fill" className="text-[var(--status-danger-text)]" />
+                      )}
+                      {probeAllPassed ? "All checks passed" : "Attention required"}
                     </p>
                     <p className="mt-0.5 text-[11.5px]">
-                      0 secrets stored ·{" "}
+                      {probeResult.environment.secret_env_vars_found} secrets stored ·{" "}
                       <span className="font-mono-num text-[var(--text-primary)]">evil.example</span>{" "}
-                      {probeResult.egress_probe.blocked ? "blocked at host" : "reachable"} · Box
-                      sharing HTTP {probeResult.box_policy_probe.status_code}.
+                      {probeResult.egress_probe.blocked
+                        ? `blocked (${probeResult.egress_probe.latency_ms}ms)`
+                        : "reachable"}{" "}
+                      · Box sharing HTTP {probeResult.box_policy_probe.status_code}.
                     </p>
+                  </div>
+                )}
+
+                {env && (
+                  <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono-num text-[11px] text-[var(--text-tertiary)]">
+                    <span>Sprite {conns?.sprite_name || env.hostname}</span>
+                    <span>·</span>
+                    <span>{env.disk_free_gb} GB free</span>
+                    <span>·</span>
+                    <span>
+                      {[
+                        env.linux_tools?.pdftotext && "pdftotext",
+                        env.linux_tools?.ffmpeg && "ffmpeg",
+                        env.linux_tools?.python3 && "python3",
+                        env.linux_tools?.sprite_env && "sprite-env",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
                   </div>
                 )}
 
@@ -974,45 +1082,51 @@ export function WorkspaceDrawer({
                     onClick={onCreateCheckpoint}
                     className="pressable text-[12px] font-medium text-[var(--accent-text)] hover:underline disabled:opacity-45"
                   >
-                    Save snapshot
+                    {busyAction === "checkpoint" ? "Saving…" : "Save snapshot"}
                   </button>
                 </div>
 
-                <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                  {visibleCheckpoints.map((cp) => {
-                    const info = describeCheckpoint(cp);
-                    return (
-                      <div
-                        key={cp.id}
-                        title={cp.comment || cp.id}
-                        className="flex items-center justify-between gap-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                            {info.title}
-                          </p>
-                          <p className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
-                            {info.meta}
-                          </p>
+                {visibleCheckpoints.length === 0 ? (
+                  <p className="border-y border-[var(--border-subtle)] py-4 text-xs text-[var(--text-tertiary)]">
+                    No Sprite snapshots recorded yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {visibleCheckpoints.map((cp) => {
+                      const info = describeCheckpoint(cp);
+                      return (
+                        <div
+                          key={cp.id}
+                          title={cp.comment || cp.id}
+                          className="flex items-center justify-between gap-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                              {info.title}
+                            </p>
+                            <p className="font-mono-num text-[11px] text-[var(--text-tertiary)]">
+                              {info.meta}
+                            </p>
+                          </div>
+                          {cp.can_restore === false ? (
+                            <span className="shrink-0 text-[11.5px] font-medium text-[var(--text-tertiary)]">
+                              Baseline
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => onRestoreCheckpoint(cp.id)}
+                              className="pressable shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                            >
+                              {busyAction === "restore" ? "Restoring…" : "Restore"}
+                            </button>
+                          )}
                         </div>
-                        {cp.can_restore === false ? (
-                          <span className="shrink-0 text-[11.5px] font-medium text-[var(--text-tertiary)]">
-                            Baseline
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => onRestoreCheckpoint(cp.id)}
-                            className="pressable shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                          >
-                            Restore
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {checkpoints.length > 3 && (
                   <button
@@ -1059,7 +1173,7 @@ export function WorkspaceDrawer({
                     >
                       Blocked
                       <span className="font-mono-num ml-1 text-[11px] opacity-70">
-                        {auditEvents.length}
+                        {totalBlockedCount}
                       </span>
                     </button>
                   </div>
@@ -1067,63 +1181,95 @@ export function WorkspaceDrawer({
 
                 <div className="max-h-[240px] divide-y divide-[var(--border-subtle)] overflow-y-auto border-y border-[var(--border-subtle)]">
                   {logMode === "gateway" ? (
-                    gatewayEvents.slice(0, 20).map((ev) => {
-                      const isBlocked = ev.blocked || ev.status_code === 403;
-                      const desc = describeGatewayEvent(ev);
-                      return (
-                        <div
-                          key={ev.id}
-                          className="flex items-center justify-between gap-3 py-2 text-[12px]"
-                        >
-                          <div className="flex min-w-0 items-baseline gap-2.5">
-                            <span
-                              className={`font-mono-num w-8 shrink-0 text-[11.5px] font-medium ${
-                                isBlocked
-                                  ? "text-[var(--status-danger-text)]"
-                                  : "text-[var(--text-tertiary)]"
-                              }`}
-                            >
-                              {ev.status_code}
-                            </span>
-                            <span className="shrink-0 font-medium text-[var(--text-primary)]">
-                              {desc.provider}
-                            </span>
-                            <span className="truncate text-[var(--text-secondary)]">
-                              {desc.action}
+                    gatewayEvents.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-[var(--text-tertiary)]">
+                        No gateway requests recorded yet.
+                      </p>
+                    ) : (
+                      gatewayEvents.slice(0, 20).map((ev) => {
+                        const isBlocked = ev.blocked || ev.status_code === 403;
+                        const desc = describeGatewayEvent(ev);
+                        return (
+                          <div
+                            key={ev.id}
+                            className="flex items-center justify-between gap-3 py-2 text-[12px]"
+                          >
+                            <div className="flex min-w-0 items-baseline gap-2.5">
+                              <span
+                                className={`font-mono-num w-8 shrink-0 text-[11.5px] font-medium ${
+                                  isBlocked
+                                    ? "text-[var(--status-danger-text)]"
+                                    : "text-[var(--text-tertiary)]"
+                                }`}
+                              >
+                                {ev.status_code}
+                              </span>
+                              <span className="shrink-0 font-medium text-[var(--text-primary)]">
+                                {desc.provider}
+                              </span>
+                              <span className="truncate text-[var(--text-secondary)]">
+                                {desc.action}
+                              </span>
+                            </div>
+                            <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
+                              {ev.latency_ms}ms
                             </span>
                           </div>
-                          <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
-                            {ev.latency_ms}ms
-                          </span>
-                        </div>
-                      );
-                    })
-                  ) : auditEvents.length === 0 ? (
+                        );
+                      })
+                    )
+                  ) : totalBlockedCount === 0 ? (
                     <p className="py-6 text-center text-xs text-[var(--text-tertiary)]">
-                      No blocked outbound attempts recorded.
+                      No blocked outbound or policy attempts recorded yet.
                     </p>
                   ) : (
-                    auditEvents
-                      .slice(-15)
-                      .reverse()
-                      .map((row, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between gap-3 py-2 text-[12px]"
-                        >
-                          <div className="flex min-w-0 items-baseline gap-2.5">
-                            <span className="font-mono-num w-10 shrink-0 text-[11px] font-medium text-[var(--status-danger-text)]">
-                              DENY
-                            </span>
-                            <span className="font-mono-num truncate text-[var(--text-primary)]">
-                              {String(row.authority || row.domain || row.host || "outbound")}
+                    <>
+                      {blockedGatewayEvents.slice(0, 12).map((ev) => {
+                        const desc = describeGatewayEvent(ev);
+                        return (
+                          <div
+                            key={`blk-${ev.id}`}
+                            className="flex items-center justify-between gap-3 py-2 text-[12px]"
+                          >
+                            <div className="flex min-w-0 items-baseline gap-2.5">
+                              <span className="font-mono-num w-10 shrink-0 text-[11px] font-medium text-[var(--status-danger-text)]">
+                                {ev.provider === "sprite-egress" ? "DENY" : "403"}
+                              </span>
+                              <span className="shrink-0 font-medium text-[var(--text-primary)]">
+                                {desc.provider}
+                              </span>
+                              <span className="font-mono-num truncate text-[var(--text-secondary)]">
+                                {desc.action}
+                              </span>
+                            </div>
+                            <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
+                              {ev.latency_ms}ms
                             </span>
                           </div>
-                          <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
-                            {String(row.protocol || "dns")}
-                          </span>
-                        </div>
-                      ))
+                        );
+                      })}
+                      {flyAuditEvents
+                        .slice(-10)
+                        .reverse()
+                        .map((row, idx) => (
+                          <div
+                            key={`fly-${idx}`}
+                            className="flex items-center justify-between gap-3 py-2 text-[12px]"
+                          >
+                            <div className="flex min-w-0 items-baseline gap-2.5">
+                              <span className="font-mono-num w-10 shrink-0 text-[11px] font-medium text-[var(--status-danger-text)]">
+                                DENY
+                              </span>
+                              <span className="font-mono-num truncate text-[var(--text-primary)]">
+                                {String(row.authority || row.domain || row.host || "outbound")}
+                              </span>
+                            </div>
+                            <span className="font-mono-num shrink-0 text-[11px] text-[var(--text-tertiary)]">
+                              {String(row.protocol || "dns")}
+                            </span>
+                          </div>
+                        ))}
+                    </>
                   )}
                 </div>
               </section>
@@ -1154,7 +1300,7 @@ export function WorkspaceDrawer({
               className="pressable inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-[var(--accent-solid)] px-3.5 text-[12.5px] font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
             >
               <UploadSimple size={14} weight="bold" />
-              Upload file
+              {busyAction === "upload" ? "Uploading…" : "Upload file"}
             </button>
             <button
               type="button"
@@ -1167,7 +1313,7 @@ export function WorkspaceDrawer({
                 weight="bold"
                 className={busyAction === "sync" ? "animate-spin" : ""}
               />
-              Sync Box
+              {busyAction === "sync" ? "Syncing…" : "Sync Box"}
             </button>
           </div>
         )}

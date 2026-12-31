@@ -30,11 +30,14 @@ async function jsonReq<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, { ...init, headers });
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
-    try {
-      const err = await resp.json();
-      msg = err.detail || err.message || msg;
-    } catch {
-      msg = (await resp.text()) || msg;
+    const raw = await resp.text().catch(() => "");
+    if (raw) {
+      try {
+        const err = JSON.parse(raw);
+        msg = err.detail || err.message || msg;
+      } catch {
+        msg = raw.slice(0, 220) || msg;
+      }
     }
     throw new Error(msg);
   }
@@ -98,9 +101,17 @@ export const api = {
       signal,
     }),
 
-  sendVoice: async (blob: Blob, threadId?: string | null) => {
+  sendVoice: async (blob: Blob, threadId?: string | null, signal?: AbortSignal) => {
     const fd = new FormData();
-    fd.append("audio", blob, "voice.webm");
+    const mime = (blob.type || "").toLowerCase();
+    const ext = mime.includes("mp4") || mime.includes("m4a")
+      ? "m4a"
+      : mime.includes("ogg")
+      ? "ogg"
+      : mime.includes("wav")
+      ? "wav"
+      : "webm";
+    fd.append("audio", blob, `voice.${ext}`);
     const url = threadId
       ? `/api/voice?thread_id=${encodeURIComponent(threadId)}`
       : "/api/voice";
@@ -110,19 +121,28 @@ export const api = {
       message: ChatMessage | null;
       thread?: ChatThread;
       note?: string;
-    }>(url, { method: "POST", body: fd });
+    }>(url, { method: "POST", body: fd, signal });
   },
 
-  uploadToBox: async (file: File) => {
+  uploadToBox: async (file: File, threadId?: string | null) => {
     const fd = new FormData();
     fd.append("file", file, file.name);
-    return jsonReq<{ uploaded: Record<string, unknown> }>("/api/upload-to-box", {
+    const url = threadId
+      ? `/api/upload-to-box?thread_id=${encodeURIComponent(threadId)}`
+      : "/api/upload-to-box";
+    return jsonReq<{ uploaded: Record<string, unknown>; filename?: string }>(url, {
       method: "POST",
       body: fd,
     });
   },
 
-  syncInbox: () => jsonReq<Record<string, unknown>>("/api/sync", { method: "POST" }),
+  syncInbox: (opts?: { forceFileId?: string; threadId?: string | null }) => {
+    const qs = new URLSearchParams();
+    if (opts?.forceFileId) qs.set("force_file_id", opts.forceFileId);
+    if (opts?.threadId) qs.set("thread_id", opts.threadId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return jsonReq<Record<string, unknown>>(`/api/sync${suffix}`, { method: "POST" });
+  },
   generateBriefing: () => jsonReq<{ briefing: BriefingItem }>("/api/briefing", { method: "POST" }),
   seedCleanDemo: () => jsonReq<Record<string, unknown>>("/api/demo/seed-clean", { method: "POST" }),
   dropPoisonedDemo: (threadId?: string | null) =>

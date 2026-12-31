@@ -53,7 +53,7 @@ export function TaskProgress({ steps, fallbackLabel }: TaskProgressProps) {
         </div>
       ) : (
         <div className="pt-0.5">
-          <PixelLoader label={fallbackLabel} />
+          <PixelLoader label="Composing reply…" />
         </div>
       )}
     </div>

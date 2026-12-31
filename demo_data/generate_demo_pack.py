@@ -102,11 +102,11 @@ def make_thermal_receipt_png(filename: str) -> Path:
     ax.text(0.08, 0.45, "Subtotal", ha="left", fontsize=9.2, family="monospace", color="#57534E", parse_math=False)
     ax.text(0.92, 0.45, "$31.75", ha="right", fontsize=9.2, family="monospace", color="#57534E", parse_math=False)
     ax.text(0.08, 0.39, "SF Sales Tax (8.625%)", ha="left", fontsize=9.2, family="monospace", color="#57534E", parse_math=False)
-    ax.text(0.92, 0.39, "$3.00", ha="right", fontsize=9.2, family="monospace", color="#57534E", parse_math=False)
+    ax.text(0.92, 0.39, "$2.74", ha="right", fontsize=9.2, family="monospace", color="#57534E", parse_math=False)
 
     ax.plot([0.07, 0.93], [0.34, 0.34], color="#44403C", linewidth=1.1)
     ax.text(0.08, 0.275, "TOTAL CHARGED", ha="left", fontsize=11, fontweight="bold", family="monospace", color="#0C0A09", parse_math=False)
-    ax.text(0.92, 0.275, "$34.75", ha="right", fontsize=11, fontweight="bold", family="monospace", color="#0C0A09", parse_math=False)
+    ax.text(0.92, 0.275, "$34.49", ha="right", fontsize=11, fontweight="bold", family="monospace", color="#0C0A09", parse_math=False)
 
     ax.text(0.08, 0.19, "Payment: Apple Pay · Visa ****4421", ha="left", fontsize=8.3, family="monospace", color="#57534E", parse_math=False)
     ax.text(0.08, 0.14, "Category: Travel & Client Meals", ha="left", fontsize=8.3, family="monospace", color="#57534E", parse_math=False)
@@ -154,11 +154,7 @@ def make_docx(filename: str, paragraphs: list[str]) -> Path:
 
 
 def main() -> None:
-    # Remove any legacy generated files so demo_data/generated stays crisp
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for old in OUT_DIR.iterdir():
-        if old.is_file() and old.suffix.lower() in (".pdf", ".png", ".docx"):
-            old.unlink(missing_ok=True)
 
     files = [
         make_pdf(

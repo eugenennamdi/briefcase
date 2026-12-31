@@ -38,6 +38,10 @@ COPYFILE_DISABLE=1 tar -czf "$TARBALL" \
   --exclude='node_modules' \
   --exclude='__pycache__' \
   --exclude='.briefcase' \
+  --exclude='.env' \
+  --exclude='.env.*' \
+  --exclude='*.db' \
+  --exclude='*.sqlite*' \
   --exclude='demo_data/generated' \
   --exclude='._*' \
   -C "$ROOT_DIR" .
@@ -63,8 +67,11 @@ cd /home/sprite/briefcase
 if [ ! -d .venv ]; then
   python3 -m venv .venv
 fi
-.venv/bin/pip install --quiet --upgrade pip
-.venv/bin/pip install --quiet -r backend/requirements.txt
+# Skip PyPI install if dependencies are already present (supports air-gapped re-deploys)
+if ! .venv/bin/python -c "import fastapi, uvicorn, httpx, pypdf, matplotlib" >/dev/null 2>&1; then
+  .venv/bin/pip install --quiet --upgrade pip
+  .venv/bin/pip install --quiet -r backend/requirements.txt
+fi
 
 # Generate sample demo PDFs locally on the Sprite
 .venv/bin/python demo_data/generate_demo_pack.py
@@ -86,7 +93,19 @@ echo "==> Configuring daily 07:30 UTC Scheduled Automation (Morning Briefing)...
 fly sprites automations create -s "$SPRITE_NAME" morning-briefing \
   --cron "30 7 * * *" \
   --after sleep_if_woken \
-  --exec -- curl -fsS -X POST http://127.0.0.1:8080/api/briefing || true
+  --exec -- curl -fsS --retry 3 --retry-connrefused -X POST "http://127.0.0.1:8080/api/briefing?sync_first=true" || true
+
+echo "==> Waiting for Sprite HTTP health..."
+fly sprites exec -s "$SPRITE_NAME" -- bash -lc '
+for i in $(seq 1 15); do
+  if curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1; then
+    exit 0
+  fi
+  sleep 1
+done
+echo "Health check failed" >&2
+exit 1
+'
 
 echo "==> Taking clean baseline Sprite checkpoint..."
 fly sprites checkpoint create -s "$SPRITE_NAME" --comment "deploy-baseline-$(date +%Y%m%d-%H%M)" || true

@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --ease-smooth-out: cubic-bezier(0.23, 1, 0.32, 1);
   --duration-fast: 220ms;
 
@@ -14,8 +15,8 @@
   --bg-backdrop: rgba(15, 23, 42, 0.24);
 
   --text-primary: #0a0a0c;
-  --text-secondary: #58606e;
-  --text-tertiary: #8a92a1;
+  --text-secondary: #545c6a;
+  --text-tertiary: #667080;
 
   --border-subtle: rgba(10, 12, 18, 0.075);
   --border-strong: rgba(10, 12, 18, 0.13);
@@ -69,6 +70,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   /* Separate matte obsidian studio palette — never inverted light */
   --bg-canvas: #111114;
   --bg-subtle: #1a1b20;
@@ -79,20 +81,20 @@
   --bg-backdrop: rgba(0, 0, 0, 0.62);
 
   --text-primary: #f5f6f8;
-  --text-secondary: #a1a7b5;
-  --text-tertiary: #6e7484;
+  --text-secondary: #a8aebc;
+  --text-tertiary: #8c93a4;
 
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.15);
   --border-image: rgba(255, 255, 255, 0.09);
   --specular-top: rgba(255, 255, 255, 0.07);
 
-  --accent-solid: #4d94ff;
-  --accent-hover: #64a3ff;
-  --accent-soft: rgba(77, 148, 255, 0.17);
-  --accent-disabled: rgba(77, 148, 255, 0.28);
+  --accent-solid: #2563eb;
+  --accent-hover: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.18);
+  --accent-disabled: rgba(59, 130, 246, 0.3);
   --accent-text: #8cc0ff;
-  --accent-glow: rgba(77, 148, 255, 0.24);
+  --accent-glow: rgba(59, 130, 246, 0.26);
 
   --status-warn-bg: rgba(245, 158, 11, 0.12);
   --status-warn-text: #fcd34d;
@@ -147,7 +149,8 @@ a:focus:not(:focus-visible) {
 }
 
 button:focus-visible,
-a:focus-visible {
+a:focus-visible,
+[role="slider"]:focus-visible {
   outline: 2px solid var(--accent-solid);
   outline-offset: 2px;
 }
@@ -172,12 +175,14 @@ a,
   touch-action: manipulation;
 }
 
-.safe-pb {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
-}
+@layer utilities {
+  .safe-pb {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
 
-.safe-pt {
-  padding-top: env(safe-area-inset-top);
+  .safe-pt {
+    padding-top: max(0.75rem, env(safe-area-inset-top));
+  }
 }
 
 .font-mono-num {
@@ -224,12 +229,12 @@ a,
     opacity 160ms ease;
 }
 
-.pressable:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
 /* Motion — strictly compositor-only transform + opacity, guarded by prefers-reduced-motion */
 @media (prefers-reduced-motion: no-preference) {
+  .pressable:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
   .enter-up {
     animation: enterUp 240ms var(--ease-smooth-out) both;
   }

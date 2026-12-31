@@ -47,6 +47,8 @@ interface CommandPaletteProps {
   documents: VaultDocument[];
   threads: ChatThread[];
   darkMode: boolean;
+  busy?: boolean;
+  hasBox?: boolean;
   onRunPrompt: (prompt: string) => void;
   onPeekDocument: (doc: VaultDocument) => void;
   onSelectThread: (threadId: string) => void;
@@ -67,6 +69,8 @@ export function CommandPalette({
   documents,
   threads,
   darkMode,
+  busy = false,
+  hasBox = true,
   onRunPrompt,
   onPeekDocument,
   onSelectThread,
@@ -82,6 +86,7 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const base: PaletteItem[] = [
@@ -119,16 +124,20 @@ export function CommandPalette({
         id: "upload-file",
         group: "Actions",
         label: "Upload a PDF, receipt, or voice note to Box",
-        hint: "Box Inbox",
+        hint: "Box Vault",
         icon: "upload",
-        run: onUploadTrigger,
+        run: () => {
+          if (!busy && hasBox) onUploadTrigger();
+        },
       },
       {
         id: "sync-box",
         group: "Actions",
-        label: "Sync Box inbox now",
+        label: "Sync Box Vault now",
         icon: "sync",
-        run: onSyncBox,
+        run: () => {
+          if (!busy && hasBox) onSyncBox();
+        },
       },
       ...threads.slice(0, 5).map<PaletteItem>((th) => ({
         id: `thread-${th.id}`,
@@ -241,12 +250,17 @@ export function CommandPalette({
   }, [query]);
 
   useEffect(() => {
+    setActiveIdx((idx) => (filtered.length === 0 ? 0 : Math.min(idx, filtered.length - 1)));
+  }, [filtered.length]);
+
+  useEffect(() => {
+    itemRefs.current[activeIdx]?.scrollIntoView({ block: "nearest" });
+  }, [activeIdx, open]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === "ArrowDown") {
+      if (e.key === "ArrowDown") {
         e.preventDefault();
         setActiveIdx((idx) => (filtered.length ? (idx + 1) % filtered.length : 0));
       } else if (e.key === "ArrowUp") {
@@ -307,7 +321,10 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[var(--bg-backdrop)] px-3 pt-[8vh] backdrop-blur-md sm:px-4 sm:pt-[12vh]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      className="fixed inset-0 z-[55] flex items-start justify-center bg-[var(--bg-backdrop)] px-3 pt-[8dvh] backdrop-blur-md sm:px-4 sm:pt-[12dvh]"
       onClick={onClose}
     >
       <div
@@ -330,7 +347,7 @@ export function CommandPalette({
           </kbd>
         </div>
 
-        <div className="max-h-[56vh] overflow-y-auto p-2">
+        <div className="max-h-[56dvh] overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <p className="py-8 text-center text-xs text-[var(--text-secondary)]">
               No matching actions or files.
@@ -351,6 +368,9 @@ export function CommandPalette({
                     return (
                       <button
                         key={item.id}
+                        ref={(el) => {
+                          itemRefs.current[idx] = el;
+                        }}
                         type="button"
                         onMouseEnter={() => setActiveIdx(idx)}
                         onClick={() => {

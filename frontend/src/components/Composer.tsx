@@ -21,6 +21,7 @@ interface ComposerProps {
   onChange: (v: string) => void;
   onSend: () => void;
   onStop?: () => void;
+  popoverDirection?: "up" | "down";
   busy: boolean;
   recording: boolean;
   recordingSec: number;
@@ -43,6 +44,7 @@ export function Composer({
   onChange,
   onSend,
   onStop,
+  popoverDirection = "up",
   busy,
   recording,
   recordingSec,
@@ -123,10 +125,14 @@ export function Composer({
         }}
       />
 
-      {/* + Action Popover (anchored to bottom-left trigger, single-line crispness, mobile-safe width) */}
+      {/* + Action Popover (opens downward on Hero so mobile header never clips it, upward in pinned chat) */}
       {plusOpen && (
         <div
-          className="absolute bottom-[calc(100%+10px)] left-0 z-30 min-w-[236px] w-max max-w-[calc(100vw-2rem)] origin-bottom-left rounded-2xl bg-[var(--bg-surface)] p-1.5"
+          className={`absolute left-0 z-30 min-w-[236px] w-max max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-surface)] p-1.5 ${
+            popoverDirection === "down"
+              ? "top-[calc(100%+10px)] origin-top-left"
+              : "bottom-[calc(100%+10px)] origin-bottom-left"
+          }`}
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <button
@@ -152,7 +158,7 @@ export function Composer({
             className="pressable hover-surface flex w-full items-center gap-2.5 whitespace-nowrap rounded-xl px-3 py-2 text-left text-[13px] font-medium text-[var(--text-primary)] disabled:opacity-40"
           >
             <ArrowsClockwise size={15} weight="bold" className="shrink-0 text-[var(--text-secondary)]" />
-            Sync Box inbox
+            Sync Box Vault
           </button>
 
           <button
@@ -202,10 +208,14 @@ export function Composer({
         </div>
       )}
 
-      {/* @ Files Picker Popover (full-width on mobile, anchored above @ Files on desktop) */}
+      {/* @ Files Picker Popover (opens downward on Hero, upward in pinned chat) */}
       {filesOpen && (
         <div
-          className="absolute bottom-[calc(100%+10px)] left-0 right-0 z-30 max-h-64 origin-bottom-left overflow-y-auto rounded-2xl bg-[var(--bg-surface)] p-1.5 sm:left-11 sm:right-auto sm:w-72"
+          className={`absolute left-0 right-0 z-30 max-h-64 overflow-y-auto rounded-2xl bg-[var(--bg-surface)] p-1.5 sm:left-11 sm:right-auto sm:w-72 ${
+            popoverDirection === "down"
+              ? "top-[calc(100%+10px)] origin-top-left"
+              : "bottom-[calc(100%+10px)] origin-bottom-left"
+          }`}
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <p className="px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-tertiary)]">
@@ -272,7 +282,7 @@ export function Composer({
             <div className="flex items-center gap-2 pl-1">
               <span className="h-2 w-2 rounded-full bg-[#DC2626]" />
               <span className="font-mono-num text-xs font-medium text-[var(--text-primary)]">
-                0:{recordingSec.toString().padStart(2, "0")}
+                {Math.floor(recordingSec / 60)}:{String(recordingSec % 60).padStart(2, "0")}
               </span>
               <span className="text-xs text-[var(--text-tertiary)]">Recording</span>
             </div>
@@ -309,17 +319,19 @@ export function Composer({
 
               <button
                 type="button"
+                disabled={!hasDeepgram}
                 onClick={onToggleSpeak}
                 aria-pressed={speakReplies}
-                aria-label="Toggle voice replies"
-                className={`pressable inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium sm:h-8 ${
+                aria-label="Read replies aloud with Deepgram voice"
+                title={hasDeepgram ? "Read replies aloud (Deepgram Aura)" : "Voice connector offline"}
+                className={`pressable inline-flex h-9 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium disabled:opacity-40 sm:h-8 ${
                   speakReplies
                     ? "border-[var(--accent-solid)]/25 bg-[var(--accent-soft)] text-[var(--accent-text)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
                 }`}
               >
                 <SpeakerHigh size={13} weight={speakReplies ? "fill" : "regular"} />
-                <span>Voice</span>
+                <span>Speak</span>
               </button>
             </div>
           )}

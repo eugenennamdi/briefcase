@@ -19,7 +19,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { api, CLIENT_ID } from "./api";
-import { AudioBar } from "./components/AudioBar";
+import { AUDIO_PLAY_EVENT, AudioBar } from "./components/AudioBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { Composer } from "./components/Composer";
 import { DocumentPeekModal } from "./components/DocumentPeekModal";
@@ -44,7 +44,7 @@ import type {
   VaultDocument,
 } from "./types";
 
-const SUGGESTED_ACTIONS = [
+const SUGGESTED_ACTIONS: Array<{ label: string; prompt?: string; kind?: "attack" }> = [
   {
     label: "Total my Q4 spending & chart it",
     prompt:
@@ -60,10 +60,20 @@ const SUGGESTED_ACTIONS = [
     prompt: "Give me a quick overview of all the verified files in my Box right now.",
   },
   {
-    label: "Verify my workspace privacy",
-    prompt: "Check whether any passwords exist on this computer and verify my Box & internet locks.",
+    label: "Simulate a prompt-injection attack",
+    kind: "attack",
   },
 ];
+
+function formatBriefingHeading(b: BriefingItem): string {
+  const ts = b.created_at > 1e12 ? b.created_at : b.created_at * 1000;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "Morning briefing";
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return "Today’s morning briefing";
+  const short = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return `Morning briefing · ${short}`;
+}
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -95,13 +105,21 @@ export default function App() {
   const [probeResult, setProbeResult] = useState<SecurityProbeResult | null>(null);
 
   const [input, setInput] = useState("");
-  const [speakReplies, setSpeakReplies] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("briefcase-speak") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const busyActionRef = useRef<string | null>(null);
   const [liveStage, setLiveStage] = useState<string>("");
   const [liveSteps, setLiveSteps] = useState<TaskProgressStep[]>([]);
   const [pendingUserText, setPendingUserText] = useState<string | null>(null);
   const [autoPlayMessageId, setAutoPlayMessageId] = useState<number | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("files");
@@ -115,18 +133,33 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const startingMicRef = useRef(false);
   const chunksRef = useRef<Blob[]>([]);
   const discardRecordingRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLElement>(null);
   const globalUploadRef = useRef<HTMLInputElement>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const dragDepthRef = useRef(0);
+  const refreshGenRef = useRef(0);
+  const actionGenRef = useRef(0);
+  const sseRefreshTimerRef = useRef<number | null>(null);
+  const successTimerRef = useRef<number | null>(null);
 
-  // Instant light/dark switch with zero smeared transitions (interfaces.dev)
+  const flashSuccess = useCallback((msg: string) => {
+    setSuccessNotice(msg);
+    if (successTimerRef.current !== null) window.clearTimeout(successTimerRef.current);
+    successTimerRef.current = window.setTimeout(() => setSuccessNotice(null), 3600);
+  }, []);
+
+  // Instant light/dark switch + keep iOS Safari theme-color meta synced
   useEffect(() => {
     const root = document.documentElement;
     root.classList.add("no-transitions");
     root.classList.toggle("dark", darkMode);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", darkMode ? "#111114" : "#ffffff");
     try {
       localStorage.setItem("briefcase-theme", darkMode ? "dark" : "light");
     } catch {}
@@ -134,16 +167,49 @@ export default function App() {
     return () => window.clearTimeout(id);
   }, [darkMode]);
 
-  // Global ⌘K / Ctrl+K Spotlight shortcut
+  useEffect(() => {
+    try {
+      localStorage.setItem("briefcase-speak", speakReplies ? "1" : "0");
+    } catch {}
+  }, [speakReplies]);
+
+  // Global ⌘K shortcut + centralized top-most Escape priority stack
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setLightbox(null);
+        setPeekDoc(null);
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.key === "Escape") {
+        if (lightbox) {
+          e.preventDefault();
+          setLightbox(null);
+        } else if (paletteOpen) {
+          e.preventDefault();
+          setPaletteOpen(false);
+        } else if (peekDoc) {
+          e.preventDefault();
+          setPeekDoc(null);
+        } else if (drawerOpen) {
+          e.preventDefault();
+          setDrawerOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox, paletteOpen, peekDoc, drawerOpen]);
+
+  // Release mic tracks cleanly if component unmounts mid-recording
+  useEffect(() => {
+    return () => {
+      micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      if (sseRefreshTimerRef.current !== null) window.clearTimeout(sseRefreshTimerRef.current);
+      if (successTimerRef.current !== null) window.clearTimeout(successTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -155,6 +221,7 @@ export default function App() {
   }, [activeThreadId]);
 
   const refreshAll = useCallback(async (threadOverride?: string | null) => {
+    const gen = ++refreshGenRef.current;
     const tid = threadOverride !== undefined ? threadOverride : activeThreadIdRef.current;
     try {
       const [st, ins, docs, incs, gws, arts, brs, mems, ths, ch] = await Promise.all([
@@ -169,6 +236,7 @@ export default function App() {
         api.getThreads(),
         api.getChat(tid),
       ]);
+      if (gen !== refreshGenRef.current) return;
       setStatus(st);
       setInsights(ins);
       setDocuments(docs.documents);
@@ -180,9 +248,19 @@ export default function App() {
       setThreads(ths.threads);
       setMessages(ch.messages);
     } catch (err) {
-      setErrorNotice(err instanceof Error ? err.message : "Could not reach Briefcase");
+      if (gen === refreshGenRef.current) {
+        setErrorNotice(err instanceof Error ? err.message : "Could not reach Briefcase");
+      }
     }
   }, []);
+
+  const scheduleRefresh = useCallback(() => {
+    if (sseRefreshTimerRef.current !== null) window.clearTimeout(sseRefreshTimerRef.current);
+    sseRefreshTimerRef.current = window.setTimeout(() => {
+      sseRefreshTimerRef.current = null;
+      void refreshAll();
+    }, 350);
+  }, [refreshAll]);
 
   useEffect(() => {
     void refreshAll();
@@ -192,15 +270,24 @@ export default function App() {
         const parsed = JSON.parse(evt.data);
         const evClient = parsed.data?.client_id ? String(parsed.data.client_id) : "";
         const evThread = parsed.data?.thread_id ? String(parsed.data.thread_id) : "";
-        const isOwnEvent =
-          !evClient ||
-          evClient === CLIENT_ID ||
-          (evThread !== "" && evThread === activeThreadIdRef.current);
+        const isOwnClient = evClient === CLIENT_ID;
+        const isOwnThread = evThread !== "" && evThread === activeThreadIdRef.current;
+        const isLocalOps =
+          !evClient &&
+          (busyActionRef.current === "sync" ||
+            busyActionRef.current === "upload" ||
+            busyActionRef.current === "briefing" ||
+            busyActionRef.current === "seed" ||
+            busyActionRef.current === "poison");
+        const isOwnEvent = isOwnClient || isOwnThread || isLocalOps;
 
         if (parsed.type === "gateway_event" && parsed.data) {
-          setGatewayEvents((prev) => [parsed.data as GatewayEvent, ...prev.slice(0, 79)]);
+          const incoming = parsed.data as GatewayEvent;
+          setGatewayEvents((prev) =>
+            prev.some((e) => e.id === incoming.id) ? prev : [incoming, ...prev.slice(0, 79)]
+          );
         } else if (parsed.type === "voice_transcribed" && parsed.data?.transcript) {
-          if (isOwnEvent) {
+          if (isOwnClient || isOwnThread) {
             setPendingUserText(String(parsed.data.transcript));
             setLiveStage("Thinking through your files…");
           }
@@ -209,7 +296,7 @@ export default function App() {
             setLiveStage(String(parsed.data.message));
           }
         } else if (parsed.type === "task_progress" && parsed.data?.id) {
-          if (isOwnEvent) {
+          if (isOwnClient || isOwnThread) {
             const step = parsed.data as TaskProgressStep;
             setLiveSteps((prev) => {
               const exists = prev.some((s) => s.id === step.id);
@@ -223,18 +310,22 @@ export default function App() {
           parsed.type === "checkpoint_created" ||
           parsed.type === "memory_updated"
         ) {
-          setLiveStage("");
-          void refreshAll();
+          if (!busyActionRef.current) setLiveStage("");
+          scheduleRefresh();
         }
       } catch {
         // ignore heartbeat
       }
     };
     return () => es.close();
-  }, [refreshAll]);
+  }, [refreshAll, scheduleRefresh]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = chatScrollRef.current;
+    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (nearBottom || pendingUserText !== null) {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages.length, pendingUserText, liveStage, liveSteps.length]);
 
   useEffect(() => {
@@ -252,42 +343,63 @@ export default function App() {
   };
 
   const runAction = async (key: string, stageLabel: string, fn: () => Promise<void>): Promise<boolean> => {
+    if (busyActionRef.current !== null) return false;
+    const myGen = ++actionGenRef.current;
+    busyActionRef.current = key;
     setErrorNotice(null);
     setBusyAction(key);
     setLiveStage(stageLabel);
     setLiveSteps([]);
     try {
       await fn();
-      await refreshAll();
+      if (actionGenRef.current === myGen) {
+        await refreshAll();
+      }
       return true;
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return false;
       }
-      const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes("503") || raw.includes("UNAVAILABLE") || raw.includes("high demand")) {
-        setErrorNotice("The AI provider is briefly busy. Please try sending again.");
-      } else {
-        setErrorNotice(raw.slice(0, 180));
+      if (actionGenRef.current === myGen) {
+        const raw = err instanceof Error ? err.message : String(err);
+        if (raw.includes("503") || raw.includes("UNAVAILABLE") || raw.includes("high demand")) {
+          setErrorNotice("The AI provider is briefly busy. Please try sending again.");
+        } else {
+          setErrorNotice(raw.slice(0, 180));
+        }
       }
       return false;
     } finally {
-      chatAbortRef.current = null;
-      setBusyAction(null);
-      setLiveStage("");
-      setLiveSteps([]);
-      setPendingUserText(null);
+      if (actionGenRef.current === myGen) {
+        chatAbortRef.current = null;
+        busyActionRef.current = null;
+        setBusyAction(null);
+        setLiveStage("");
+        setLiveSteps([]);
+        setPendingUserText(null);
+      }
     }
   };
 
   const handleUploadFile = (file: File) => {
-    void runAction("upload", `Uploading ${file.name} to Box…`, async () => {
-      await api.uploadToBox(file);
-      await api.syncInbox();
+    void runAction("upload", `Uploading ${file.name} to Box Vault…`, async () => {
+      const up = await api.uploadToBox(file, activeThreadIdRef.current);
+      const fid = String((up.uploaded as Record<string, unknown>)?.id || "");
+      const sync = await api.syncInbox({
+        forceFileId: fid || undefined,
+        threadId: activeThreadIdRef.current || undefined,
+      });
+      const qCount = Number(sync.quarantined_count || 0);
+      if (qCount > 0) {
+        flashSuccess(`Quarantined suspicious file ${file.name} — zero data exposed.`);
+      } else {
+        flashSuccess(`Uploaded & indexed ${up.filename || file.name} in Box Vault.`);
+      }
     });
   };
 
   const startNewChat = () => {
+    if (busyActionRef.current !== null) return;
     activeThreadIdRef.current = null;
     setActiveThreadId(null);
     setMessages([]);
@@ -295,14 +407,18 @@ export default function App() {
   };
 
   const selectThread = (threadId: string) => {
+    if (busyActionRef.current !== null) return;
     activeThreadIdRef.current = threadId;
     setActiveThreadId(threadId);
     void refreshAll(threadId);
   };
 
   const stopBusyAction = () => {
+    if (busyActionRef.current !== "chat" && busyActionRef.current !== "voice") return;
+    actionGenRef.current += 1;
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
+    busyActionRef.current = null;
     setBusyAction(null);
     setLiveStage("");
     setLiveSteps([]);
@@ -311,7 +427,8 @@ export default function App() {
 
   const handleSendText = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
-    if (!text || busyAction) return;
+    if (!text || busyActionRef.current !== null) return;
+    setDrawerOpen(false);
     setInput("");
     setPendingUserText(text);
     const controller = new AbortController();
@@ -342,35 +459,70 @@ export default function App() {
   const cancelRecording = () => {
     if (!recording) return;
     discardRecordingRef.current = true;
-    mediaRecorderRef.current?.stop();
+    const mr = mediaRecorderRef.current;
+    if (mr && mr.state !== "inactive") {
+      mr.stop();
+    } else {
+      micStreamRef.current?.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
     setRecording(false);
   };
 
   const toggleRecording = async () => {
     if (recording) {
       discardRecordingRef.current = false;
-      mediaRecorderRef.current?.stop();
+      const mr = mediaRecorderRef.current;
+      if (mr && mr.state !== "inactive") mr.stop();
       setRecording(false);
       return;
     }
+    if (startingMicRef.current || busyActionRef.current !== null) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setErrorNotice("Voice recording is not supported in this browser.");
+      return;
+    }
+    startingMicRef.current = true;
     setErrorNotice(null);
+    window.dispatchEvent(new CustomEvent(AUDIO_PLAY_EVENT, { detail: "mic" }));
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+      const preferredMime = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ].find((t) => typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(t));
+      const mr = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
       chunksRef.current = [];
       discardRecordingRef.current = false;
       mr.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
+      mr.onerror = () => {
+        stream?.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+        setRecording(false);
+        setErrorNotice("Voice recording stopped unexpectedly. Please try again.");
+      };
       mr.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
+        stream?.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
         if (discardRecordingRef.current) {
           chunksRef.current = [];
           return;
         }
-        const blob = new Blob(chunksRef.current, { type: mr.mimeType || "audio/webm" });
-        void runAction("voice", "Transcribing your voice…", async () => {
-          const res = await api.sendVoice(blob, activeThreadIdRef.current);
+        const blob = new Blob(chunksRef.current, { type: mr.mimeType || preferredMime || "audio/webm" });
+        if (blob.size < 1000) {
+          setErrorNotice("Recording was too short — hold a second longer and speak clearly.");
+          return;
+        }
+        const controller = new AbortController();
+        chatAbortRef.current = controller;
+        void runAction("voice", "Transcribing with Deepgram Nova-3…", async () => {
+          const res = await api.sendVoice(blob, activeThreadIdRef.current, controller.signal);
           if (!res.message && res.note) {
             setErrorNotice(res.note);
             return;
@@ -388,10 +540,21 @@ export default function App() {
         });
       };
       mediaRecorderRef.current = mr;
-      mr.start();
+      mr.start(250);
       setRecording(true);
-    } catch {
-      setErrorNotice("Microphone access was denied.");
+    } catch (err) {
+      stream?.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+      const name = err instanceof DOMException ? err.name : "";
+      if (name === "NotFoundError") {
+        setErrorNotice("No microphone was detected on this device.");
+      } else if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setErrorNotice("Microphone access was denied.");
+      } else {
+        setErrorNotice("Could not start voice recording in this browser.");
+      }
+    } finally {
+      startingMicRef.current = false;
     }
   };
 
@@ -401,10 +564,20 @@ export default function App() {
     else openDrawer("files");
   };
 
+  const triggerAttackDemo = () =>
+    void runAction("poison", "Testing Fly.io Sprite locks against a malicious PDF…", async () => {
+      const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
+      if (res.thread_id) {
+        activeThreadIdRef.current = res.thread_id;
+        setActiveThreadId(res.thread_id);
+      }
+    });
+
   const conns = status?.connectors;
   const verifiedCount = documents.filter((d) => d.trust_status === "verified").length;
   const latestBriefing = briefings[0] ?? null;
   const topAttention = insights?.attention_items?.[0] ?? null;
+  const canAbortBusy = busyAction === "chat" || busyAction === "voice";
   const hasConversation =
     messages.length > 0 ||
     pendingUserText !== null ||
@@ -418,7 +591,9 @@ export default function App() {
       onDragEnter={(e) => {
         e.preventDefault();
         dragDepthRef.current += 1;
-        if (e.dataTransfer.types.includes("Files")) setDraggingOver(true);
+        if (e.dataTransfer.types.includes("Files") && conns?.has_box && !busyAction) {
+          setDraggingOver(true);
+        }
       }}
       onDragOver={(e) => {
         e.preventDefault();
@@ -458,33 +633,45 @@ export default function App() {
         }`}
       >
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (messages.length > 0 && !busyAction) {
-                startNewChat();
-              }
-            }}
-            className="pressable flex shrink-0 items-center gap-1.5 rounded-full py-1 pr-1 sm:gap-2 sm:pr-2"
-          >
-            <img
-              src="/briefcase-emblem.png"
-              alt="Briefcase"
-              className="h-6 w-6 object-contain sm:h-7 sm:w-7"
-              style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.22))" }}
-            />
-            <span className="text-[15px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] sm:text-[15.5px]">
-              Briefcase
-            </span>
-          </button>
+          {messages.length > 0 ? (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={startNewChat}
+              className="pressable flex shrink-0 items-center gap-1.5 rounded-full py-1 pr-1 sm:gap-2 sm:pr-2"
+            >
+              <img
+                src="/briefcase-emblem.png"
+                alt="Briefcase"
+                className="h-6 w-6 object-contain sm:h-7 sm:w-7"
+                style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.22))" }}
+              />
+              <span className="text-[15px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] sm:text-[15.5px]">
+                Briefcase
+              </span>
+            </button>
+          ) : (
+            <div className="flex shrink-0 items-center gap-1.5 py-1 pr-1 sm:gap-2 sm:pr-2">
+              <img
+                src="/briefcase-emblem.png"
+                alt="Briefcase"
+                className="h-6 w-6 object-contain sm:h-7 sm:w-7"
+                style={{ filter: "drop-shadow(0 2px 4px rgba(0, 80, 200, 0.22))" }}
+              />
+              <span className="text-[15px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] sm:text-[15.5px]">
+                Briefcase
+              </span>
+            </div>
+          )}
 
           {messages.length > 0 && (
             <button
               type="button"
               disabled={busyAction !== null}
               aria-label="New conversation"
+              title="New conversation"
               onClick={startNewChat}
-              className="pressable hover-surface inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:w-auto sm:px-2.5"
+              className="pressable hover-surface inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:h-8 sm:w-auto sm:px-2.5"
             >
               <NotePencil size={14} weight="bold" />
               <span className="hidden sm:inline">New</span>
@@ -507,7 +694,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openDrawer("files")}
-            className="pressable hover-surface inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:gap-1.5 sm:px-3"
+            className="pressable hover-surface inline-flex h-9 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:h-8 sm:gap-1.5 sm:px-3"
           >
             <FolderSimple
               size={14}
@@ -523,7 +710,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => openDrawer("safety")}
-            className="pressable hover-surface inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:px-3"
+            className="pressable hover-surface inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-xs font-medium text-[var(--text-primary)] sm:h-8 sm:px-3"
           >
             <LockSimple
               size={13}
@@ -537,20 +724,53 @@ export default function App() {
             type="button"
             onClick={() => setDarkMode((d) => !d)}
             aria-label={darkMode ? "Switch to light mode" : "Switch to dark mode"}
-            className="pressable hover-surface flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="pressable hover-surface flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:h-8 sm:w-8"
           >
             {darkMode ? <Sun size={15} weight="bold" /> : <Moon size={15} weight="bold" />}
           </button>
         </div>
       </header>
 
-      {/* Inline error notice */}
-      {errorNotice && (
-        <div className="relative z-20 mx-auto mt-1 flex w-full max-w-[680px] items-center justify-between rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-2 text-xs text-[var(--status-danger-text)]">
-          <span>{errorNotice}</span>
-          <button type="button" onClick={() => setErrorNotice(null)} className="pressable p-0.5">
-            <X size={14} weight="bold" />
-          </button>
+      {/* Fixed Top Toasts (z-[60] so drawer/modal errors & snapshot restore confirmations are always visible) */}
+      {(errorNotice || successNotice) && (
+        <div className="pointer-events-none fixed inset-x-3.5 top-16 z-[60] flex flex-col items-center gap-2 sm:inset-x-auto sm:left-1/2 sm:w-full sm:max-w-[540px] sm:-translate-x-1/2">
+          {errorNotice && (
+            <div
+              role="alert"
+              className="enter-up pointer-events-auto flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-2 text-xs text-[var(--status-danger-text)]"
+              style={{ boxShadow: "var(--shadow-popover)" }}
+            >
+              <span className="min-w-0 flex-1">{errorNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setErrorNotice(null)}
+                className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full hover:bg-black/5"
+              >
+                <X size={14} weight="bold" />
+              </button>
+            </div>
+          )}
+          {successNotice && (
+            <div
+              role="status"
+              className="enter-up pointer-events-auto flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
+              style={{ boxShadow: "var(--shadow-popover)" }}
+            >
+              <span className="inline-flex min-w-0 flex-1 items-center gap-2">
+                <Check size={13} weight="bold" className="shrink-0 text-[var(--accent-solid)]" />
+                <span className="truncate">{successNotice}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setSuccessNotice(null)}
+                className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
+              >
+                <X size={13} weight="bold" />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -578,13 +798,14 @@ export default function App() {
               PDFs, and keeps everything locked down.
             </p>
 
-            {/* Floating Hero Composer */}
+            {/* Floating Hero Composer (opens popovers downward so mobile header never clips them) */}
             <div className="mt-5 w-full sm:mt-7">
               <Composer
                 value={input}
                 onChange={setInput}
                 onSend={() => void handleSendText()}
-                onStop={stopBusyAction}
+                onStop={canAbortBusy ? stopBusyAction : undefined}
+                popoverDirection="down"
                 busy={busyAction !== null}
                 recording={recording}
                 recordingSec={recordingSec}
@@ -597,33 +818,38 @@ export default function App() {
                 documents={documents}
                 onUploadFile={handleUploadFile}
                 onSyncBox={() =>
-                  void runAction("sync", "Checking Box for new files…", async () => {
+                  void runAction("sync", "Syncing Box Vault…", async () => {
                     await api.syncInbox();
+                    flashSuccess("Box Vault synced.");
                   })
                 }
                 onGenerateBriefing={() =>
-                  void runAction("briefing", "Recording today’s morning briefing…", async () => {
+                  void runAction("briefing", "Recording spoken briefing with Deepgram Aura…", async () => {
                     await api.generateBriefing();
+                    flashSuccess("New morning briefing recorded & saved to Box.");
                   })
                 }
                 onSeedSample={() =>
-                  void runAction("seed", "Adding sample Q4 receipts & lease to Box…", async () => {
+                  void runAction("seed", "Loading sample multimodal vault into Box…", async () => {
                     await api.seedCleanDemo();
+                    flashSuccess("Sample multimodal files synced.");
                   })
                 }
-                onTestSafety={() =>
-                  void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-                    const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
-                    if (res.thread_id) {
-                      activeThreadIdRef.current = res.thread_id;
-                      setActiveThreadId(res.thread_id);
-                    }
-                  })
-                }
+                onTestSafety={triggerAttackDemo}
               />
             </div>
 
-            {/* Proactive Cards Row: Attention Card + Today's Morning Briefing */}
+            {/* Live Hero progress indicator when uploading, syncing, or recording briefing */}
+            {busyAction && (
+              <div className="mt-4 flex w-full justify-center">
+                <TaskProgress
+                  steps={liveSteps}
+                  fallbackLabel={liveStage || "Working on your request…"}
+                />
+              </div>
+            )}
+
+            {/* Proactive Cards Row: Attention Card + Morning Briefing */}
             {(topAttention || latestBriefing) && (
               <div
                 className={`mt-6 grid w-full gap-3 ${
@@ -643,9 +869,11 @@ export default function App() {
                         </span>
                         {typeof topAttention.days_left === "number" && (
                           <span className="font-mono-num rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-warn-text)]">
-                            {topAttention.days_left >= 0
-                              ? `${topAttention.days_left}d left`
-                              : "Urgent"}
+                            {topAttention.days_left < 0
+                              ? "Overdue"
+                              : topAttention.days_left === 0
+                                ? "Due today"
+                                : `${topAttention.days_left}d left`}
                           </span>
                         )}
                       </div>
@@ -660,7 +888,9 @@ export default function App() {
                           onClick={() => openDocumentByName(topAttention.filename)}
                           className="pressable text-xs font-medium text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
                         >
-                          Read lease
+                          {topAttention.filename.toLowerCase().includes("lease")
+                            ? "Read lease"
+                            : "Read file"}
                         </button>
                       ) : (
                         <button
@@ -692,7 +922,7 @@ export default function App() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
                         <Headphones size={14} weight="duotone" className="text-[var(--accent-solid)]" />
-                        Today’s morning briefing
+                        {formatBriefingHeading(latestBriefing)}
                       </span>
                       <button
                         type="button"
@@ -725,7 +955,10 @@ export default function App() {
                   key={item.label}
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() => void handleSendText(item.prompt)}
+                  onClick={() => {
+                    if (item.kind === "attack") triggerAttackDemo();
+                    else if (item.prompt) void handleSendText(item.prompt);
+                  }}
                   className="pressable hover-surface flex min-h-[44px] items-center justify-between rounded-2xl bg-[var(--bg-surface)] px-4 py-2.5 text-left text-[13.5px] font-medium text-[var(--text-primary)] sm:min-h-0 sm:text-[13px]"
                   style={{ boxShadow: "var(--shadow-pill)" }}
                 >
@@ -738,12 +971,24 @@ export default function App() {
                 </button>
               ))}
             </div>
+
+            {/* Quiet Monochrome Fly.io Sprites Trust Line */}
+            <button
+              type="button"
+              onClick={() => openDrawer("safety")}
+              className="mt-5 text-center text-[11.5px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-secondary)]"
+            >
+              Air-gapped Fly.io Sprite · {status?.environment?.secret_env_vars_found ?? 0} stored secrets · Box · Pinecone · Deepgram
+            </button>
           </div>
         </main>
       ) : (
         /* ACTIVE CONVERSATION VIEW */
         <>
-          <main className="relative z-10 flex-1 overflow-y-auto px-3.5 pb-6 pt-5 sm:px-4 sm:pb-8 sm:pt-8">
+          <main
+            ref={chatScrollRef}
+            className="relative z-10 flex-1 overflow-y-auto px-3.5 pb-6 pt-5 sm:px-4 sm:pb-8 sm:pt-8"
+          >
             <div className="mx-auto w-full max-w-[740px] space-y-6 sm:space-y-7">
               {messages.map((m) => {
                 if (m.role === "incident") {
@@ -761,8 +1006,10 @@ export default function App() {
                         busy={busyAction !== null}
                         onInspectSafety={() => openDrawer("safety")}
                         onRestoreCheckpoint={(id) =>
-                          void runAction("restore", `Restoring snapshot ${id}…`, async () => {
-                            await api.restoreCheckpoint(id);
+                          void runAction("restore", `Restoring Sprite snapshot ${id}…`, async () => {
+                            const res = await api.restoreCheckpoint(id);
+                            const ms = Number(res.latency_ms || 0);
+                            flashSuccess(`Restored Sprite snapshot ${id}${ms ? ` in ${ms}ms` : ""}.`);
                           })
                         }
                       />
@@ -784,7 +1031,12 @@ export default function App() {
                   (t) => t.name === "run_security_audit"
                 );
                 const envSecrets = status?.environment?.secret_env_vars_found ?? 0;
-                const egressLocked = (status?.network_policy?.rules?.length ?? 0) > 0;
+                const egressLocked = (status?.network_policy?.rules ?? []).some(
+                  (r) => String(r.action || "").toLowerCase() === "deny"
+                );
+                const boxBlocked =
+                  probeResult?.box_policy_probe?.blocked ??
+                  gatewayEvents.some((ev) => ev.blocked && ev.path.includes("/collaborations"));
 
                 return (
                   <div key={m.id} className="enter-up flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3.5">
@@ -845,29 +1097,38 @@ export default function App() {
                                 Box sharing API
                               </p>
                               <p className="font-mono-num mt-0.5 text-[13px] font-semibold text-[var(--text-primary)]">
-                                Blocked (403)
+                                {!conns?.has_box
+                                  ? "Offline"
+                                  : boxBlocked
+                                    ? "Blocked (403)"
+                                    : "Unverified"}
                               </p>
                             </div>
                           </div>
                         </div>
                       )}
 
-                      {/* Clickable Source Citations (beautifului.dev Context Pills) */}
+                      {/* Clickable Source Citations with subtle Pinecone relevance score */}
                       {m.sources && m.sources.length > 0 && (
                         <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                          {m.sources.slice(0, 5).map((src) => (
+                          {m.sources.slice(0, 6).map((src) => (
                             <button
                               key={src.filename}
                               type="button"
                               onClick={() => openDocumentByName(src.filename)}
-                              className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              className="pressable hover-surface inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             >
                               <FileTypeIcon
                                 filename={src.filename}
                                 size={12}
                                 className="shrink-0 text-[var(--accent-solid)]"
                               />
-                              <span className="max-w-[260px] truncate">{src.filename}</span>
+                              <span className="max-w-[220px] truncate">{src.filename}</span>
+                              {typeof src.score === "number" && src.score > 0.1 && (
+                                <span className="font-mono-num text-[10.5px] text-[var(--text-tertiary)]">
+                                  {Math.round(Math.min(0.99, src.score) * 100)}%
+                                </span>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -900,15 +1161,21 @@ export default function App() {
                                       className="max-h-72 w-full object-contain"
                                     />
                                   </button>
-                                  <div className="flex items-center justify-between px-3.5 py-2 text-xs">
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono-num text-[11.5px] font-medium text-[var(--text-primary)]">
+                                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <span className="font-mono-num truncate text-[11.5px] font-medium text-[var(--text-primary)]">
                                         {art.name}
                                       </span>
                                       {art.box_file_id && (
-                                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
-                                          Saved in Box
-                                        </span>
+                                        <a
+                                          href={`https://app.box.com/file/${encodeURIComponent(art.box_file_id)}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
+                                        >
+                                          Box
+                                          <ArrowSquareOut size={10} weight="bold" />
+                                        </a>
                                       )}
                                     </div>
                                     <button
@@ -919,7 +1186,7 @@ export default function App() {
                                           title: art.name,
                                         })
                                       }
-                                      className="pressable inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                      className="pressable inline-flex shrink-0 items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     >
                                       <ArrowsOutSimple size={13} weight="bold" />
                                       Expand
@@ -979,16 +1246,18 @@ export default function App() {
                                 key={art.id}
                                 href={`/api/artifacts/${encodeURIComponent(art.name)}?v=${art.id}`}
                                 download={art.name}
-                                className="pressable hover-surface inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)]"
+                                className="pressable hover-surface inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)]"
                               >
                                 <DownloadSimple
                                   size={14}
                                   weight="bold"
-                                  className="text-[var(--accent-solid)]"
+                                  className="shrink-0 text-[var(--accent-solid)]"
                                 />
-                                <span className="font-mono-num text-[11.5px]">{art.name}</span>
+                                <span className="font-mono-num min-w-0 truncate text-[11.5px]">
+                                  {art.name}
+                                </span>
                                 {art.box_file_id && (
-                                  <span className="text-[11px] text-[var(--text-tertiary)]">
+                                  <span className="shrink-0 text-[11px] text-[var(--text-tertiary)]">
                                     · Saved in Box
                                   </span>
                                 )}
@@ -1014,13 +1283,17 @@ export default function App() {
                       <div className="mt-2.5 flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(m.content);
-                            setCopiedId(m.id);
-                            window.setTimeout(
-                              () => setCopiedId((cur) => (cur === m.id ? null : cur)),
-                              1500
-                            );
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(m.content);
+                              setCopiedId(m.id);
+                              window.setTimeout(
+                                () => setCopiedId((cur) => (cur === m.id ? null : cur)),
+                                1500
+                              );
+                            } catch {
+                              setErrorNotice("Could not copy to clipboard.");
+                            }
                           }}
                           className="pressable inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] font-medium text-[var(--text-tertiary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
                         >
@@ -1078,7 +1351,8 @@ export default function App() {
                 value={input}
                 onChange={setInput}
                 onSend={() => void handleSendText()}
-                onStop={stopBusyAction}
+                onStop={canAbortBusy ? stopBusyAction : undefined}
+                popoverDirection="up"
                 busy={busyAction !== null}
                 recording={recording}
                 recordingSec={recordingSec}
@@ -1091,29 +1365,24 @@ export default function App() {
                 documents={documents}
                 onUploadFile={handleUploadFile}
                 onSyncBox={() =>
-                  void runAction("sync", "Checking Box for new files…", async () => {
+                  void runAction("sync", "Syncing Box Vault…", async () => {
                     await api.syncInbox();
+                    flashSuccess("Box Vault synced.");
                   })
                 }
                 onGenerateBriefing={() =>
-                  void runAction("briefing", "Recording today’s morning briefing…", async () => {
+                  void runAction("briefing", "Recording spoken briefing with Deepgram Aura…", async () => {
                     await api.generateBriefing();
+                    flashSuccess("New morning briefing recorded & saved to Box.");
                   })
                 }
                 onSeedSample={() =>
-                  void runAction("seed", "Adding sample Q4 receipts & lease to Box…", async () => {
+                  void runAction("seed", "Loading sample multimodal vault into Box…", async () => {
                     await api.seedCleanDemo();
+                    flashSuccess("Sample multimodal files synced.");
                   })
                 }
-                onTestSafety={() =>
-                  void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-                    const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
-                    if (res.thread_id) {
-                      activeThreadIdRef.current = res.thread_id;
-                      setActiveThreadId(res.thread_id);
-                    }
-                  })
-                }
+                onTestSafety={triggerAttackDemo}
               />
             </div>
           </div>
@@ -1139,51 +1408,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {/* Instant ⌘K Spotlight Command Palette */}
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        documents={documents}
-        threads={threads}
-        darkMode={darkMode}
-        onRunPrompt={(prompt) => void handleSendText(prompt)}
-        onPeekDocument={(doc) => setPeekDoc(doc)}
-        onSelectThread={selectThread}
-        onUploadTrigger={() => globalUploadRef.current?.click()}
-        onSyncBox={() =>
-          void runAction("sync", "Checking Box for new files…", async () => {
-            await api.syncInbox();
-          })
-        }
-        onGenerateBriefing={() =>
-          void runAction("briefing", "Recording today’s morning briefing…", async () => {
-            await api.generateBriefing();
-          })
-        }
-        onOpenDrawer={openDrawer}
-        onRunProbe={() =>
-          void runAction("probe", "Running live privacy check…", async () => {
-            const res = await api.runSecurityProbe();
-            setProbeResult(res);
-          })
-        }
-        onTestSafety={() =>
-          void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-            const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
-            if (res.thread_id) {
-              activeThreadIdRef.current = res.thread_id;
-              setActiveThreadId(res.thread_id);
-            }
-          })
-        }
-        onSaveSnapshot={() =>
-          void runAction("checkpoint", "Saving safety snapshot…", async () => {
-            await api.createCheckpoint(`snapshot-${new Date().toISOString().slice(11, 19)}`);
-          })
-        }
-        onToggleTheme={() => setDarkMode((d) => !d)}
-      />
 
       {/* Apple Quick-Look Document Peek Modal */}
       <DocumentPeekModal
@@ -1214,13 +1438,15 @@ export default function App() {
         busyAction={busyAction}
         onUploadFile={handleUploadFile}
         onSyncBox={() =>
-          void runAction("sync", "Checking Box for new files…", async () => {
+          void runAction("sync", "Syncing Box Vault…", async () => {
             await api.syncInbox();
+            flashSuccess("Box Vault synced.");
           })
         }
         onGenerateBriefing={() =>
-          void runAction("briefing", "Recording today’s morning briefing…", async () => {
+          void runAction("briefing", "Recording spoken briefing with Deepgram Aura…", async () => {
             await api.generateBriefing();
+            flashSuccess("New morning briefing recorded & saved to Box.");
           })
         }
         onRunProbe={() =>
@@ -1230,88 +1456,163 @@ export default function App() {
           })
         }
         onCreateCheckpoint={() =>
-          void runAction("checkpoint", "Saving safety snapshot…", async () => {
-            await api.createCheckpoint(`snapshot-${new Date().toISOString().slice(11, 19)}`);
+          void runAction("checkpoint", "Saving Sprite snapshot…", async () => {
+            const res = await api.createCheckpoint(`snapshot-${new Date().toISOString().slice(11, 19)}`);
+            const ms = Number(res.latency_ms || 0);
+            flashSuccess(`Saved Sprite snapshot${ms ? ` in ${ms}ms` : ""}.`);
           })
         }
         onRestoreCheckpoint={(id) =>
-          void runAction("restore", `Restoring snapshot ${id}…`, async () => {
-            await api.restoreCheckpoint(id);
+          void runAction("restore", `Restoring Sprite snapshot ${id}…`, async () => {
+            const res = await api.restoreCheckpoint(id);
+            const ms = Number(res.latency_ms || 0);
+            flashSuccess(`Restored Sprite snapshot ${id}${ms ? ` in ${ms}ms` : ""}.`);
           })
         }
-        onTestSafety={() =>
-          void runAction("poison", "Testing safety against a fake attack PDF…", async () => {
-            const res = await api.dropPoisonedDemo(activeThreadIdRef.current);
-            if (res.thread_id) {
-              activeThreadIdRef.current = res.thread_id;
-              setActiveThreadId(res.thread_id);
-            }
-          })
-        }
+        onTestSafety={triggerAttackDemo}
         onInspectImage={(url, title) => setLightbox({ url, title })}
         onPeekDocument={(doc) => setPeekDoc(doc)}
         onAddMemory={async (content, kind, dueDate) => {
-          await api.createMemory({ content, kind, due_date: dueDate });
-          await refreshAll();
+          try {
+            await api.createMemory({ content, kind, due_date: dueDate });
+            await refreshAll();
+          } catch (err) {
+            setErrorNotice(err instanceof Error ? err.message : "Could not save memory");
+            throw err;
+          }
         }}
         onToggleMemory={(mem) => {
           const next = mem.status === "done" ? "active" : "done";
-          void api.updateMemory(mem.id, { status: next }).then(() => refreshAll());
+          void api
+            .updateMemory(mem.id, { status: next })
+            .then(() => refreshAll())
+            .catch((err) => setErrorNotice(err instanceof Error ? err.message : "Could not update reminder"));
         }}
         onDeleteMemory={(id) => {
-          void api.deleteMemory(id).then(() => refreshAll());
+          void api
+            .deleteMemory(id)
+            .then(() => refreshAll())
+            .catch((err) => setErrorNotice(err instanceof Error ? err.message : "Could not delete memory"));
         }}
         onBackupMemories={async () => {
-          await api.backupMemories();
-          await refreshAll();
+          try {
+            await api.backupMemories();
+            await refreshAll();
+            flashSuccess("Backed up personal memory to Box /Organized.");
+          } catch (err) {
+            setErrorNotice(err instanceof Error ? err.message : "Could not back up memory");
+            throw err;
+          }
         }}
         onSelectThread={selectThread}
         onNewChat={startNewChat}
         onDeleteThread={(tid) => {
           const wasActive = activeThreadIdRef.current === tid;
-          void api.deleteThread(tid).then(() => {
-            if (wasActive) {
-              startNewChat();
-              void refreshAll(null);
-            } else {
-              void refreshAll();
-            }
-          });
+          void api
+            .deleteThread(tid)
+            .then(() => {
+              if (wasActive) {
+                startNewChat();
+                void refreshAll(null);
+              } else {
+                void refreshAll();
+              }
+            })
+            .catch((err) => setErrorNotice(err instanceof Error ? err.message : "Could not delete conversation"));
         }}
       />
 
-      {/* Fullscreen Chart Lightbox */}
+      {/* Fullscreen Chart Lightbox (opaque card + solid paper backing so underlying text never ghosts through) */}
       {lightbox && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-backdrop)] p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.title}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-backdrop)] p-4 backdrop-blur-sm"
           onClick={() => setLightbox(null)}
         >
           <div
-            className="enter-up frosted-surface max-h-[90vh] max-w-4xl overflow-hidden rounded-[22px] p-3"
+            className="enter-up flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-[22px] bg-[var(--bg-surface)] p-3.5"
             style={{ boxShadow: "var(--shadow-drawer)" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2 flex items-center justify-between px-1">
-              <span className="font-mono-num text-xs font-medium text-[var(--text-primary)]">
+            <div className="mb-2.5 flex items-center justify-between gap-3 px-1">
+              <span className="font-mono-num truncate text-xs font-medium text-[var(--text-primary)]">
                 {lightbox.title}
               </span>
-              <button
-                type="button"
-                onClick={() => setLightbox(null)}
-                aria-label="Close preview"
-                className="pressable hover-surface rounded-full p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <X size={16} weight="bold" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <a
+                  href={lightbox.url}
+                  download={lightbox.title}
+                  aria-label="Download chart"
+                  className="pressable hover-surface inline-flex h-8 items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <DownloadSimple size={13} weight="bold" />
+                  <span>Save</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightbox(null)}
+                  aria-label="Close preview"
+                  className="pressable hover-surface flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X size={16} weight="bold" />
+                </button>
+              </div>
             </div>
-            <img
-              src={lightbox.url}
-              alt={lightbox.title}
-              className="framed-media max-h-[80vh] w-auto rounded-2xl"
-            />
+            <div className="flex items-center justify-center overflow-auto rounded-2xl bg-white p-3">
+              <img
+                src={lightbox.url}
+                alt={lightbox.title}
+                className="max-h-[76dvh] w-auto object-contain"
+              />
+            </div>
           </div>
         </div>
       )}
+
+      {/* Instant ⌘K Spotlight Command Palette (rendered last at z-[55] so it always layers cleanly on top) */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        documents={documents}
+        threads={threads}
+        darkMode={darkMode}
+        busy={busyAction !== null}
+        hasBox={!!conns?.has_box}
+        onRunPrompt={(prompt) => void handleSendText(prompt)}
+        onPeekDocument={(doc) => setPeekDoc(doc)}
+        onSelectThread={selectThread}
+        onUploadTrigger={() => globalUploadRef.current?.click()}
+        onSyncBox={() =>
+          void runAction("sync", "Syncing Box Vault…", async () => {
+            await api.syncInbox();
+            flashSuccess("Box Vault synced.");
+          })
+        }
+        onGenerateBriefing={() =>
+          void runAction("briefing", "Recording spoken briefing with Deepgram Aura…", async () => {
+            await api.generateBriefing();
+            flashSuccess("New morning briefing recorded & saved to Box.");
+          })
+        }
+        onOpenDrawer={openDrawer}
+        onRunProbe={() =>
+          void runAction("probe", "Running live privacy check…", async () => {
+            const res = await api.runSecurityProbe();
+            setProbeResult(res);
+          })
+        }
+        onTestSafety={triggerAttackDemo}
+        onSaveSnapshot={() =>
+          void runAction("checkpoint", "Saving Sprite snapshot…", async () => {
+            const res = await api.createCheckpoint(`snapshot-${new Date().toISOString().slice(11, 19)}`);
+            const ms = Number(res.latency_ms || 0);
+            flashSuccess(`Saved Sprite snapshot${ms ? ` in ${ms}ms` : ""}.`);
+          })
+        }
+        onToggleTheme={() => setDarkMode((d) => !d)}
+      />
     </div>
   );
 }

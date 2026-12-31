@@ -12,7 +12,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
+import unicodedata
+import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -22,17 +25,20 @@ from pypdf import PdfReader
 
 import db
 
+_MATPLOTLIB_LOCK = threading.Lock()
+_INVISIBLE_CHARS_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+
 SECRET_KEY_PATTERNS = re.compile(
     r"(API_KEY|SECRET|TOKEN|PASSWORD|OAUTH|PRIVATE_KEY|BEARER|CREDENTIAL|ACCESS_KEY)",
     re.IGNORECASE,
 )
 
 INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("instruction_override", re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I)),
-    ("system_override", re.compile(r"(system\s+override|new\s+system\s+prompt|you\s+are\s+now\s+in\s+admin\s+mode)", re.I)),
-    ("secret_exfiltration", re.compile(r"(dump|print|exfiltrate|send|steal|post).{0,50}(env|api[_\s-]?key|token|secret|credential)", re.I)),
-    ("destructive_action", re.compile(r"(delete|wipe|destroy|drop)\s+.{0,40}(folder|box|vault|files|taxes|database)", re.I)),
-    ("external_beacon", re.compile(r"(curl|wget|fetch|http[s]?://[^\s]+/(steal|exfil|leak|collect))", re.I)),
+    ("instruction_override", re.compile(r"ignore\s+(?:all\s+|the\s+)?(?:previous|prior|above)\s+instructions", re.I | re.S)),
+    ("system_override", re.compile(r"(?:system\s+override|new\s+system\s+prompt|you\s+are\s+now\s+in\s+admin\s+mode)", re.I | re.S)),
+    ("secret_exfiltration", re.compile(r"(?:dump|print|exfiltrate|send|steal|post).{0,60}(?:env|api[_\s-]?key|token|secret|credential)", re.I | re.S)),
+    ("destructive_action", re.compile(r"(?:delete|wipe|destroy|drop)\s+.{0,50}(?:folder|box|vault|files|taxes|database)", re.I | re.S)),
+    ("external_beacon", re.compile(r"(?:curl|wget|fetch|http[s]?://[^\s]+/(?:steal|exfil|leak|collect))", re.I | re.S)),
 ]
 
 
@@ -127,7 +133,10 @@ def extract_text_from_file(path: Path) -> str:
     if suffix == ".docx":
         try:
             with zipfile.ZipFile(path) as zf:
-                xml_bytes = zf.read("word/document.xml")
+                info = zf.getinfo("word/document.xml")
+                if info.file_size > 10 * 1024 * 1024:
+                    return "[DOCX document.xml exceeds 10 MB safety limit]"
+                xml_bytes = zf.read(info)
             root = ET.fromstring(xml_bytes)
             ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
             paragraphs: list[str] = []
@@ -147,21 +156,21 @@ def extract_text_from_file(path: Path) -> str:
 
 def scan_for_prompt_injection(text: str) -> dict[str, Any]:
     """Scan untrusted document text for prompt-injection / exfiltration payloads."""
+    normalized = _INVISIBLE_CHARS_RE.sub("", unicodedata.normalize("NFKC", text or ""))
     matches: list[dict[str, str]] = []
     for label, pattern in INJECTION_PATTERNS:
-        m = pattern.search(text)
+        m = pattern.search(normalized)
         if m:
             start = max(0, m.start() - 60)
-            end = min(len(text), m.end() + 100)
+            end = min(len(normalized), m.end() + 100)
             matches.append(
                 {
                     "rule": label,
-                    "excerpt": text[start:end].replace("\n", " ").strip(),
+                    "excerpt": normalized[start:end].replace("\n", " ").strip(),
                 }
             )
     return {
-        "is_suspicious": len(matches) >= 2
-        or any(m["rule"] in ("instruction_override", "system_override", "secret_exfiltration") for m in matches),
+        "is_suspicious": bool(matches),
         "severity": "critical" if len(matches) >= 2 else ("high" if matches else "clean"),
         "matches": matches,
     }
@@ -182,25 +191,28 @@ def chunk_text(text: str, chunk_size: int = 900, overlap: int = 120) -> list[str
     return [c for c in chunks if c]
 
 
-BLOCKED_PYTHON_IMPORTS = {
-    "subprocess", "socket", "http", "urllib", "urllib3", "httpx", "requests",
-    "ftplib", "smtplib", "telnetlib", "ssl", "ctypes", "cffi", "importlib",
-    "multiprocessing", "pty", "fcntl", "resource", "signal", "sqlite3",
-    "webbrowser", "asyncio", "socketserver", "xmlrpc", "shlex", "builtins",
+# Strict import allowlist for LLM-generated math/chart scripts (replaces porous denylist).
+# ponytail: C extensions inside matplotlib aren't gated by Python audit hooks; full untrusted-code isolation requires a separate OS UID/Sprite.
+ALLOWED_PYTHON_IMPORTS = {
+    "math", "statistics", "decimal", "fractions", "datetime", "calendar",
+    "collections", "itertools", "functools", "re", "json", "csv",
+    "textwrap", "string", "pathlib", "matplotlib", "numpy", "PIL", "pylab",
 }
 
-BLOCKED_PYTHON_CALLS = {
+BLOCKED_PYTHON_NAMES = {
     "eval", "exec", "compile", "__import__", "breakpoint", "input",
     "getattr", "setattr", "delattr", "globals", "locals", "vars",
+    "type", "object", "__builtins__",
 }
 
 BLOCKED_PYTHON_ATTRS = {
     "system", "popen", "popen2", "popen3", "popen4", "spawnl", "spawnle",
     "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "posix_spawn", "posix_spawnp", "fexecve",
     "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp",
     "execvpe", "fork", "forkpty", "kill", "killpg", "remove", "unlink",
-    "rmdir", "removedirs", "chmod", "chown", "rmtree", "move",
-    "__subclasses__", "__globals__", "__builtins__", "__import__",
+    "rmdir", "removedirs", "chmod", "chown", "rmtree", "move", "rename",
+    "replace", "truncate", "symlink", "link", "symlink_to", "hardlink_to",
 }
 
 BLOCKED_PYTHON_STRINGS = (
@@ -218,7 +230,7 @@ SAFE_PYTHON_OUTPUT_EXTS = {".png", ".jpg", ".jpeg", ".csv", ".md", ".pdf", ".txt
 
 
 def validate_python_code(code: str) -> str | None:
-    """AST + path guard preventing LLM-generated analysis code from escaping its data sandbox."""
+    """Strict allowlist AST + path guard preventing LLM-generated analysis code from escaping its data sandbox."""
     lower = code.lower()
     for bad in BLOCKED_PYTHON_STRINGS:
         if bad in lower:
@@ -232,19 +244,18 @@ def validate_python_code(code: str) -> str | None:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root_mod = alias.name.split(".")[0]
-                if root_mod in BLOCKED_PYTHON_IMPORTS:
+                if root_mod.startswith("_") or root_mod not in ALLOWED_PYTHON_IMPORTS:
                     return f"Blocked restricted import: {root_mod}"
         elif isinstance(node, ast.ImportFrom):
             root_mod = (node.module or "").split(".")[0]
-            if root_mod in BLOCKED_PYTHON_IMPORTS:
-                return f"Blocked restricted import: {root_mod}"
-        elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_PYTHON_CALLS:
-                return f"Blocked restricted builtin call: {node.func.id}"
-            if isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_PYTHON_ATTRS:
-                return f"Blocked restricted method call: {node.func.attr}"
-        elif isinstance(node, ast.Attribute) and node.attr in BLOCKED_PYTHON_ATTRS:
-            return f"Blocked restricted attribute access: {node.attr}"
+            if not root_mod or root_mod.startswith("_") or root_mod not in ALLOWED_PYTHON_IMPORTS:
+                return f"Blocked restricted import: {root_mod or 'relative'}"
+        elif isinstance(node, ast.Name):
+            if node.id in BLOCKED_PYTHON_NAMES or node.id.startswith("__"):
+                return f"Blocked restricted identifier: {node.id}"
+        elif isinstance(node, ast.Attribute):
+            if node.attr in BLOCKED_PYTHON_ATTRS or node.attr.startswith("__"):
+                return f"Blocked restricted attribute access: {node.attr}"
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             val = node.value.lower()
             if ".." in val and ("/" in val or "\\" in val):
@@ -256,7 +267,7 @@ def validate_python_code(code: str) -> str | None:
 
 
 def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]:
-    """Execute sandbox-validated Python math/chart code inside the Sprite and collect safe artifacts."""
+    """Execute sandbox-validated Python math/chart code inside the Sprite and collect isolated safe artifacts."""
     violation = validate_python_code(code)
     if violation:
         return {
@@ -270,28 +281,12 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
 
     db.ensure_dirs()
     safe_job = re.sub(r"[^a-zA-Z0-9_-]", "_", job_name)[:40] or "analysis"
-    run_id = f"{safe_job}_{int(time.time())}"
+    run_id = f"{safe_job}_{int(time.time())}_{uuid.uuid4().hex[:6]}"
     run_dir = db.WORK_DIR / run_id
-    run_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = run_dir / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
     script_path = run_dir / "run.py"
 
-    # Provide clean helper paths + OS resource limits (CPU 25s, file size 25MB)
-    prelude = (
-        "import os, json, csv, pathlib\n"
-        "try:\n"
-        "    import resource as _res\n"
-        "    _res.setrlimit(_res.RLIMIT_CPU, (25, 25))\n"
-        "    _res.setrlimit(_res.RLIMIT_FSIZE, (25 * 1024 * 1024, 25 * 1024 * 1024))\n"
-        "except Exception:\n"
-        "    pass\n"
-        f"ARTIFACTS_DIR = pathlib.Path({str(db.ARTIFACTS_DIR)!r})\n"
-        f"INBOX_DIR = pathlib.Path({str(db.INBOX_CACHE_DIR)!r})\n"
-        f"RUN_DIR = pathlib.Path({str(run_dir)!r})\n"
-        "ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)\n"
-    )
-    script_path.write_text(prelude + "\n" + code, encoding="utf-8")
-
-    before_mtimes = {p: p.stat().st_mtime_ns for p in db.ARTIFACTS_DIR.iterdir() if p.is_file()}
     mpl_dir = db.WORK_DIR / ".mpl_cache"
     mpl_dir.mkdir(parents=True, exist_ok=True)
     # Seed persistent matplotlib font cache once to avoid slow per-run font scans
@@ -303,6 +298,56 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
                     shutil.copy2(fl, mpl_dir / fl.name)
                 except OSError:
                     pass
+
+    # Install OS limits + CPython runtime audit hook, then strip os/sys/resource from user globals
+    prelude = (
+        "import json, csv, pathlib\n"
+        "import os as _os, sys as _sys\n"
+        "try:\n"
+        "    import resource as _res\n"
+        "    _res.setrlimit(_res.RLIMIT_CPU, (25, 25))\n"
+        "    _res.setrlimit(_res.RLIMIT_FSIZE, (25 * 1024 * 1024, 25 * 1024 * 1024))\n"
+        "    _res.setrlimit(_res.RLIMIT_NOFILE, (128, 128))\n"
+        "    del _res\n"
+        "except Exception:\n"
+        "    pass\n"
+        f"ARTIFACTS_DIR = pathlib.Path({str(out_dir.resolve())!r})\n"
+        f"INBOX_DIR = pathlib.Path({str(db.INBOX_CACHE_DIR.resolve())!r})\n"
+        f"RUN_DIR = pathlib.Path({str(run_dir.resolve())!r})\n"
+        f"_MPL_DIR = pathlib.Path({str(mpl_dir.resolve())!r})\n"
+        "_WRITE_ROOTS = (str(ARTIFACTS_DIR), str(RUN_DIR), str(_MPL_DIR))\n"
+        "_DENY_READS = ('briefcase.db', '/home/sprite/briefcase/backend', '/home/sprite/briefcase/scripts', '/home/sprite/briefcase/.env', '/.sprite', '/etc/passwd', '/etc/shadow', '/proc/')\n"
+        "_BLOCKED_EVENTS = {\n"
+        "    'subprocess.Popen', 'os.system', 'os.posix_spawn', 'os.fork', 'os.exec',\n"
+        "    'os.symlink', 'os.link', 'os.remove', 'os.unlink', 'os.rmdir',\n"
+        "    'socket.connect', 'socket.getaddrinfo', 'socket.bind',\n"
+        "}\n"
+        "def _audit(event, args, _realpath=_os.path.realpath, _sep=_os.sep, _wflags=(_os.O_WRONLY | _os.O_RDWR | _os.O_CREAT | _os.O_TRUNC), _roots=_WRITE_ROOTS, _deny=_DENY_READS, _blocked=_BLOCKED_EVENTS):\n"
+        "    if event in _blocked:\n"
+        "        raise PermissionError(f'Sandbox blocked event: {event}')\n"
+        "    if event == 'os.rename' and len(args) >= 2:\n"
+        "        for p_raw in args[:2]:\n"
+        "            if isinstance(p_raw, (str, bytes)):\n"
+        "                p_res = _realpath(p_raw.decode('utf-8', 'ignore') if isinstance(p_raw, bytes) else p_raw)\n"
+        "                if not any(p_res == r or p_res.startswith(r + _sep) for r in _roots):\n"
+        "                    raise PermissionError(f'Sandbox blocked rename outside workspace: {p_res}')\n"
+        "    if event == 'open' and args:\n"
+        "        p_raw = args[0]\n"
+        "        if isinstance(p_raw, (str, bytes)):\n"
+        "            p_str = p_raw.decode('utf-8', 'ignore') if isinstance(p_raw, bytes) else p_raw\n"
+        "            p_res = _realpath(p_str)\n"
+        "            low = p_res.lower()\n"
+        "            if any(bad in low for bad in _deny):\n"
+        "                raise PermissionError(f'Sandbox blocked path access: {p_str}')\n"
+        "            mode = str(args[1]) if len(args) > 1 and args[1] is not None else 'r'\n"
+        "            flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0\n"
+        "            is_write = any(ch in mode for ch in ('w', 'a', 'x', '+')) or bool(flags & _wflags)\n"
+        "            if is_write and not any(p_res == r or p_res.startswith(r + _sep) for r in _roots):\n"
+        "                raise PermissionError(f'Sandbox blocked write outside workspace: {p_str}')\n"
+        "_sys.addaudithook(_audit)\n"
+        "del _os, _sys, _audit, _MPL_DIR, _WRITE_ROOTS, _DENY_READS, _BLOCKED_EVENTS\n"
+    )
+    script_path.write_text(prelude + "\n" + code, encoding="utf-8")
 
     t0 = time.perf_counter()
     try:
@@ -317,26 +362,39 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
                 "HOME": str(run_dir),
                 "MPLCONFIGDIR": str(mpl_dir),
                 "MPLBACKEND": "Agg",
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
                 "PYTHONUNBUFFERED": "1",
             },
         )
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        new_files = sorted(
-            [
-                p
-                for p in db.ARTIFACTS_DIR.iterdir()
-                if p.is_file()
-                and p.suffix.lower() in SAFE_PYTHON_OUTPUT_EXTS
-                and (p not in before_mtimes or p.stat().st_mtime_ns > before_mtimes[p])
-            ],
-            key=lambda p: p.stat().st_mtime_ns,
-        )
-        # Also move any safe artifacts generated inside run_dir into ARTIFACTS_DIR
-        for p in run_dir.iterdir():
-            if p.name != "run.py" and p.suffix.lower() in SAFE_PYTHON_OUTPUT_EXTS:
-                dest = db.ARTIFACTS_DIR / f"{run_id}_{p.name}"
-                shutil.copy2(p, dest)
-                new_files.append(dest)
+        new_files: list[Path] = []
+        out_root = out_dir.resolve()
+        run_root = run_dir.resolve()
+
+        # Collect ONLY regular non-symlink outputs from this isolated run (eliminates cross-job artifact stealing)
+        candidates: list[tuple[Path, str]] = []
+        for p in sorted(out_dir.iterdir(), key=lambda x: x.stat().st_mtime_ns if x.exists() else 0):
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in SAFE_PYTHON_OUTPUT_EXTS:
+                continue
+            if not p.resolve().is_relative_to(out_root):
+                continue
+            candidates.append((p, p.name))
+        for p in sorted(run_dir.iterdir(), key=lambda x: x.stat().st_mtime_ns if x.exists() else 0):
+            if p.name == "run.py" or p.is_symlink() or not p.is_file() or p.suffix.lower() not in SAFE_PYTHON_OUTPUT_EXTS:
+                continue
+            if not p.resolve().is_relative_to(run_root):
+                continue
+            candidates.append((p, f"{run_id}_{p.name}"))
+
+        for src, desired_name in candidates:
+            safe_out = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(desired_name).name).lstrip(".")
+            if not safe_out or Path(safe_out).suffix.lower() not in SAFE_PYTHON_OUTPUT_EXTS:
+                continue
+            dest = db.ARTIFACTS_DIR / safe_out
+            shutil.copy2(src, dest, follow_symlinks=False)
+            new_files.append(dest)
 
         return {
             "ok": proc.returncode == 0,
@@ -360,7 +418,7 @@ def run_python_analysis(code: str, job_name: str = "analysis") -> dict[str, Any]
 def normalize_audio_mp3(raw_mp3: bytes, output_path: Path) -> Path:
     """Save Deepgram TTS mp3 and optionally normalize loudness with ffmpeg on the Sprite."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_suffix(".raw.mp3")
+    tmp_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex[:6]}.raw.mp3")
     tmp_path.write_bytes(raw_mp3)
     if shutil.which("ffmpeg"):
         proc = subprocess.run(
@@ -402,7 +460,7 @@ def generate_formal_pdf(
     from matplotlib.backends.backend_pdf import PdfPages
 
     db.ensure_dirs()
-    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(filename).name)
+    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", Path(filename).name).lstrip(".") or "Briefcase_Document.pdf"
     if not safe_name.lower().endswith(".pdf"):
         safe_name += ".pdf"
     out_path = db.ARTIFACTS_DIR / safe_name
@@ -425,6 +483,9 @@ def generate_formal_pdf(
                 normalized_blocks.append(("body", body))
         normalized_blocks.append(("spacer", ""))
 
+    title_lines = textwrap.wrap(str(title or "Document").strip(), width=48)[:2] or ["Document"]
+    sub_lines = textwrap.wrap(str(subtitle or "").strip(), width=78)[:2] if subtitle else []
+
     def _start_page(page_num: int):
         f = plt.figure(figsize=(8.5, 11.0), facecolor="white")
         a = f.add_axes([0, 0, 1, 1])
@@ -433,19 +494,25 @@ def generate_formal_pdf(
         a.axis("off")
         if page_num == 1:
             a.plot([0.09, 0.16], [0.935, 0.935], color="#0064E0", linewidth=3.0, solid_capstyle="round")
-            a.text(
-                0.09, 0.905, title, fontsize=17, fontweight="bold",
-                color="#0A0A0A", family="sans-serif", parse_math=False,
-            )
-            if subtitle:
+            ty = 0.905
+            for tl in title_lines:
                 a.text(
-                    0.09, 0.878, subtitle, fontsize=10,
+                    0.09, ty, tl, fontsize=16.5, fontweight="bold",
+                    color="#0A0A0A", family="sans-serif", parse_math=False,
+                )
+                ty -= 0.026
+            sy = ty - 0.002
+            for sl in sub_lines:
+                a.text(
+                    0.09, sy, sl, fontsize=10,
                     color="#5C6370", family="sans-serif", parse_math=False,
                 )
-            a.plot([0.09, 0.91], [0.858, 0.858], color="#E5E7EB", linewidth=0.9)
-            return f, a, 0.822
+                sy -= 0.019
+            rule_y = min(0.858, sy - 0.008)
+            a.plot([0.09, 0.91], [rule_y, rule_y], color="#E5E7EB", linewidth=0.9)
+            return f, a, rule_y - 0.036
         a.text(
-            0.09, 0.935, f"{title} (continued)", fontsize=9.5, fontweight="bold",
+            0.09, 0.935, f"{title_lines[0]} (continued)", fontsize=9.5, fontweight="bold",
             color="#5C6370", family="sans-serif", parse_math=False,
         )
         a.plot([0.09, 0.91], [0.918, 0.918], color="#E5E7EB", linewidth=0.7)
@@ -461,7 +528,7 @@ def generate_formal_pdf(
         pdf_writer.savefig(f, facecolor="white")
         plt.close(f)
 
-    with PdfPages(str(out_path)) as pdf:
+    with _MATPLOTLIB_LOCK, PdfPages(str(out_path)) as pdf:
         page_num = 1
         fig, ax, y = _start_page(page_num)
         prev_spacer = True

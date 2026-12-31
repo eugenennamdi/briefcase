@@ -25,19 +25,24 @@ def ensure_dirs() -> None:
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
-    ensure_dirs()
     conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=15000;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
 
 def init_db() -> None:
+    ensure_dirs()
     with get_conn() as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS documents (
@@ -138,6 +143,9 @@ def init_db() -> None:
                 value_json TEXT NOT NULL,
                 updated_at REAL NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_thread
+                ON chat_messages(thread_id, id);
             """
         )
         # Safe additive migrations for existing Sprite SQLite DBs
