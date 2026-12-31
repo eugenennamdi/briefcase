@@ -160,9 +160,10 @@ export const api = {
       body: JSON.stringify({ comment }),
     }),
 
-  restoreCheckpoint: (checkpointId: string) =>
+  restoreCheckpoint: (checkpointId: string, signal?: AbortSignal) =>
     jsonReq<Record<string, unknown>>(`/api/checkpoints/${encodeURIComponent(checkpointId)}/restore`, {
       method: "POST",
+      signal,
     }),
 
   runSecurityProbe: () => jsonReq<SecurityProbeResult>("/api/security/probe", { method: "POST" }),

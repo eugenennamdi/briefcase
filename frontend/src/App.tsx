@@ -578,14 +578,18 @@ export default function App() {
       const t0 = performance.now();
       let restarted = false;
       let serverMs = 0;
+      const ctrl = new AbortController();
+      const timeoutId = window.setTimeout(() => ctrl.abort(), 6000);
       try {
-        const res = await api.restoreCheckpoint(id);
+        const res = await api.restoreCheckpoint(id, ctrl.signal);
         serverMs = Number(res.latency_ms || 0);
         restarted = Boolean(res.restarting);
       } catch (err) {
+        const isTimeoutAbort = err instanceof DOMException && err.name === "AbortError";
         const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        // Genuine restore swaps the Sprite rootfs & reboots the VM, which drops the live HTTP/bridge socket
+        // Genuine restore swaps the Sprite rootfs & reboots the VM, which drops or hangs the live proxy socket
         const isExpectedVmReboot =
+          isTimeoutAbort ||
           msg.includes("bridge closed") ||
           msg.includes("bridge_error") ||
           msg.includes("http 502") ||
@@ -595,21 +599,27 @@ export default function App() {
           msg.includes("load failed");
         if (!isExpectedVmReboot) throw err;
         restarted = true;
+      } finally {
+        window.clearTimeout(timeoutId);
       }
 
       if (restarted) {
-        // Wait briefly for the rewound Sprite VM to come back online
+        // Poll /api/health with a short per-probe timeout until the rewound Sprite VM is online
         let healthy = false;
         for (let i = 0; i < 16; i += 1) {
           await new Promise((r) => window.setTimeout(r, 600));
+          const probeCtrl = new AbortController();
+          const probeTimer = window.setTimeout(() => probeCtrl.abort(), 2000);
           try {
-            const h = await fetch("/api/health", { cache: "no-store" });
+            const h = await fetch("/api/health", { cache: "no-store", signal: probeCtrl.signal });
             if (h.ok) {
               healthy = true;
               break;
             }
           } catch {
             // Sprite still booting into restored snapshot
+          } finally {
+            window.clearTimeout(probeTimer);
           }
         }
         if (!healthy) {
@@ -621,6 +631,7 @@ export default function App() {
       activeThreadIdRef.current = null;
       setActiveThreadId(null);
       setMessages([]);
+      setDrawerOpen(false);
       const elapsed = serverMs || Math.round(performance.now() - t0);
       flashSuccess(`Rewound Fly.io Sprite to ${id} (${elapsed}ms).`);
     });

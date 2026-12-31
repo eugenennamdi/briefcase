@@ -111,8 +111,12 @@ export function SafetyCard({
             onClick={() => onRestoreCheckpoint(incident.checkpoint_id)}
             className="pressable hover-surface inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
           >
-            <ArrowCounterClockwise size={13} weight="bold" />
-            Rewind Sprite (~300ms)
+            <ArrowCounterClockwise
+              size={13}
+              weight="bold"
+              className={busy ? "animate-spin" : ""}
+            />
+            {busy ? "Rewinding Sprite…" : "Rewind Sprite (~300ms)"}
           </button>
         )}
 
