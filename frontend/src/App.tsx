@@ -573,6 +573,58 @@ export default function App() {
       }
     });
 
+  const handleRestoreCheckpoint = (id: string) =>
+    void runAction("restore", `Rewinding Fly.io Sprite to ${id}…`, async () => {
+      const t0 = performance.now();
+      let restarted = false;
+      let serverMs = 0;
+      try {
+        const res = await api.restoreCheckpoint(id);
+        serverMs = Number(res.latency_ms || 0);
+        restarted = Boolean(res.restarting);
+      } catch (err) {
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+        // Genuine restore swaps the Sprite rootfs & reboots the VM, which drops the live HTTP/bridge socket
+        const isExpectedVmReboot =
+          msg.includes("bridge closed") ||
+          msg.includes("bridge_error") ||
+          msg.includes("http 502") ||
+          msg.includes("http 503") ||
+          msg.includes("failed to fetch") ||
+          msg.includes("networkerror") ||
+          msg.includes("load failed");
+        if (!isExpectedVmReboot) throw err;
+        restarted = true;
+      }
+
+      if (restarted) {
+        // Wait briefly for the rewound Sprite VM to come back online
+        let healthy = false;
+        for (let i = 0; i < 16; i += 1) {
+          await new Promise((r) => window.setTimeout(r, 600));
+          try {
+            const h = await fetch("/api/health", { cache: "no-store" });
+            if (h.ok) {
+              healthy = true;
+              break;
+            }
+          } catch {
+            // Sprite still booting into restored snapshot
+          }
+        }
+        if (!healthy) {
+          throw new Error("Sprite is taking longer than expected to wake after rewind. Refresh in a moment.");
+        }
+      }
+
+      // If the rolled-back snapshot predates the current chat thread, return cleanly to the Hero
+      activeThreadIdRef.current = null;
+      setActiveThreadId(null);
+      setMessages([]);
+      const elapsed = serverMs || Math.round(performance.now() - t0);
+      flashSuccess(`Rewound Fly.io Sprite to ${id} (${elapsed}ms).`);
+    });
+
   const conns = status?.connectors;
   const verifiedCount = documents.filter((d) => d.trust_status === "verified").length;
   const latestBriefing = briefings[0] ?? null;
@@ -1005,13 +1057,7 @@ export default function App() {
                         incident={inc}
                         busy={busyAction !== null}
                         onInspectSafety={() => openDrawer("safety")}
-                        onRestoreCheckpoint={(id) =>
-                          void runAction("restore", `Restoring Sprite snapshot ${id}…`, async () => {
-                            const res = await api.restoreCheckpoint(id);
-                            const ms = Number(res.latency_ms || 0);
-                            flashSuccess(`Restored Sprite snapshot ${id}${ms ? ` in ${ms}ms` : ""}.`);
-                          })
-                        }
+                        onRestoreCheckpoint={handleRestoreCheckpoint}
                       />
                     </div>
                   );
@@ -1462,13 +1508,7 @@ export default function App() {
             flashSuccess(`Saved Sprite snapshot${ms ? ` in ${ms}ms` : ""}.`);
           })
         }
-        onRestoreCheckpoint={(id) =>
-          void runAction("restore", `Restoring Sprite snapshot ${id}…`, async () => {
-            const res = await api.restoreCheckpoint(id);
-            const ms = Number(res.latency_ms || 0);
-            flashSuccess(`Restored Sprite snapshot ${id}${ms ? ` in ${ms}ms` : ""}.`);
-          })
-        }
+        onRestoreCheckpoint={handleRestoreCheckpoint}
         onTestSafety={triggerAttackDemo}
         onInspectImage={(url, title) => setLightbox({ url, title })}
         onPeekDocument={(doc) => setPeekDoc(doc)}

@@ -1171,9 +1171,14 @@ class SpritesGateway:
         t0 = time.perf_counter()
         rc, out, err = await self._run_sprite_env("checkpoint", "restore", checkpoint_id, timeout=60.0)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        msg = (err or out).strip()
         if rc != 0:
-            raise GatewayError("sprite-env", 500, f"Checkpoint restore failed: {(err or out).strip()}")
-        return {"restored": checkpoint_id, "latency_ms": elapsed_ms}
+            # Fly's host closes the guest bridge as it swaps the Sprite rootfs and restarts the VM
+            low = msg.lower()
+            if "bridge closed" in low or "bridge_error" in low or "connection reset" in low or "eof" in low:
+                return {"restored": checkpoint_id, "latency_ms": elapsed_ms, "restarting": True}
+            raise GatewayError("sprite-env", 500, f"Checkpoint restore failed: {msg}")
+        return {"restored": checkpoint_id, "latency_ms": elapsed_ms, "restarting": False}
 
     async def get_network_policy(self) -> dict[str, Any]:
         rc, out, _ = await self._run_sprite_env("policy", "network", "get")
