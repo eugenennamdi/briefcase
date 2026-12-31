@@ -261,7 +261,7 @@ export function WorkspaceDrawer({
           </div>
 
           <nav
-            className="mt-3 flex items-center gap-3.5 overflow-x-auto whitespace-nowrap sm:gap-6"
+            className="no-scrollbar mt-3 flex items-center gap-3.5 overflow-x-auto overflow-y-hidden whitespace-nowrap sm:gap-6"
             aria-label="Workspace sections"
           >
             {(
@@ -291,7 +291,7 @@ export function WorkspaceDrawer({
                     </span>
                   )}
                   {active && (
-                    <span className="absolute inset-x-0 bottom-[-1px] h-[1.5px] rounded-full bg-[var(--text-primary)]" />
+                    <span className="absolute inset-x-0 bottom-0 h-[1.5px] rounded-full bg-[var(--text-primary)]" />
                   )}
                 </button>
               );
