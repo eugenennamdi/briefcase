@@ -380,15 +380,6 @@ class SpritesGateway:
                     return entries2[0] if entries2 else resp2.json()
             raise
 
-    async def box_move_file(self, file_id: str, dest_folder_id: str) -> dict[str, Any]:
-        resp = await self.request(
-            self._box(),
-            "PUT",
-            f"/2.0/files/{file_id}",
-            json_body={"parent": {"id": dest_folder_id}},
-        )
-        return resp.json()
-
     async def box_probe_blocked_endpoint(self, probe_path: str = "/2.0/collaborations") -> dict[str, Any]:
         """Prove live gateway enforcement by hitting a policy-blocked Box endpoint."""
         try:

@@ -606,8 +606,8 @@ export function WorkspaceDrawer({
                       onChange={(e) => setMemText(e.target.value)}
                       placeholder={
                         memKind === "reminder"
-                          ? "e.g. Cancel Figma trial before Friday"
-                          : "e.g. Landlord email is leasing@maplegrove.com"
+                          ? "e.g. Send Q4 SF receipts to CPA Priya before Jan 15"
+                          : "e.g. CPA email is priya@baytax.com"
                       }
                       className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[16px] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none sm:text-[13px]"
                     />

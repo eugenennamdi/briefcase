@@ -7,7 +7,7 @@ Formats generated locally (zero extra dependencies beyond matplotlib + stdlib):
 - DOCX Word contract: realistic client Statement of Work (Northstar Labs Inc.) for stdlib .docx parsing.
 
 Voice memo (`Voice_Memo_CPA_Prep.mp3`) is generated live on the Sprite via Deepgram TTS + ffmpeg
-and uploaded into Box /Briefcase/Inbox so Deepgram Nova-3 STT transcribes it on sync.
+and uploaded into Box /Briefcase/Vault so Deepgram Nova-3 STT transcribes it on sync.
 """
 
 from __future__ import annotations

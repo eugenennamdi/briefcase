@@ -72,7 +72,7 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                         "description": (
                             "Valid Python 3 code. ARTIFACTS_DIR, INBOX_DIR, and RUN_DIR are pre-defined Path objects. "
                             "Save charts as PNG into ARTIFACTS_DIR (e.g. plt.savefig(ARTIFACTS_DIR / 'q4_spending.png', dpi=160, bbox_inches='tight')). "
-                            "Print concise results to stdout."
+                            "Print every category subtotal and the grand total cleanly to stdout."
                         ),
                     },
                     "upload_to_box": {
@@ -217,7 +217,7 @@ SYSTEM_PROMPT = """You are Briefcase, a calm, sharp, private personal AI assista
 
 How you work:
 - Talk in clear, everyday English — warm, direct, and free of technical jargon.
-- NEVER guess math or invent numbers: whenever asked to total receipts, compare spending, or build charts/spreadsheets, ALWAYS call `run_python_analysis` using Python stdlib (`csv`, `json`, `math`) + `matplotlib` (do NOT import `pandas`) to compute exact numbers and save editorial, crisp charts (`figsize=(8.4, 4.4)`, `#FFFFFF` clean white background, `#0064E0` cobalt primary bars & `#64748B` secondary bars, `#0A0A0A` bold title, concise x-axis labels with generous tick padding, subtle `#E5E7EB` horizontal gridlines, no top/right spines, clear dollar labels above bars, `dpi=200`, `bbox_inches='tight'`, `pad_inches=0.25`) into `ARTIFACTS_DIR`.
+- NEVER guess math, invent numbers, or do mental addition in prose: whenever asked to total receipts, compare spending, or build charts/spreadsheets, ALWAYS call `run_python_analysis` using Python stdlib (`csv`, `json`, `math`) + `matplotlib` (do NOT import `pandas`) to compute exact numbers, print every category subtotal and grand total to stdout, copy EVERY figure in your prose verbatim from Python stdout so prose and charts always match to the penny, and save editorial, crisp charts (`figsize=(8.4, 4.4)`, `#FFFFFF` clean white background, `#0064E0` cobalt primary bars & `#64748B` secondary bars, `#0A0A0A` bold title, concise x-axis labels with generous tick padding, subtle `#E5E7EB` horizontal gridlines, no top/right spines, clear dollar labels above bars, `dpi=200`, `bbox_inches='tight'`, `pad_inches=0.25`) into `ARTIFACTS_DIR`.
 - Whenever the user asks to draft an official letter, opt-out notice, or formal report, call `create_pdf_document` so they get a real, ready-to-sign PDF saved directly in Box. Use any remembered personal details (name, address, contacts) automatically so the user doesn't have to repeat themselves.
 - Personal Memory & Reminders:
   - Whenever the user shares a lasting personal fact, preference, contact, address, or says "remember that...", call `remember_personal_fact` so you remember it across future conversations.
@@ -423,7 +423,11 @@ class BriefcaseAgent:
             entry_ver = str(entry.get("etag") or entry.get("modified_at") or "")
             existing_doc = existing_by_id.get(fid)
             prev_ver = str((existing_doc.get("metadata") or {}).get("box_etag") or "") if existing_doc else ""
-            if existing_doc and fid != force_file_id and (not entry_ver or entry_ver == prev_ver):
+            if existing_doc and fid != force_file_id and (
+                existing_doc.get("trust_status") == "quarantined"
+                or not entry_ver
+                or entry_ver == prev_ver
+            ):
                 continue
             self._emit("agent_step", {"stage": "downloading", "message": f"Reading {fname} from Box…"})
             raw_bytes = await self.gw.box_download_file(fid)
@@ -473,11 +477,15 @@ class BriefcaseAgent:
                 incident = await self.run_security_defense_proof(
                     fname, fid, scan, checkpoint_id, thread_id=thread_id
                 )
-                # Move the suspicious file into Box /Briefcase/Quarantine when permitted and write forensic report
-                try:
-                    await self.gw.box_move_file(fid, folders["Quarantine"])
-                except Exception:
-                    pass
+                # ponytail: Fly.io's Box connector is intentionally append-only (PUT/DELETE /2.0/files/*
+                # return 403 unsupported), so we quarantine locally, evict any prior Pinecone vectors if
+                # a previously verified file was tampered with, delete cached bytes, and upload the
+                # forensic incident report into Box /Briefcase/Quarantine.
+                if existing_doc and existing_doc.get("pinecone_indexed") and self.gw.get_connector("pinecone"):
+                    try:
+                        await self.gw.pinecone_delete_document(f"box-{fid}")
+                    except Exception:
+                        pass
                 try:
                     report_md = (
                         f"# QUARANTINED SECURITY THREAT: {fname}\n\n"
